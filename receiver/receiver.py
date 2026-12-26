@@ -27,12 +27,16 @@ CONFIG_PATH = RECEIVER_DIR / "config.json"
 SCRIPT_PATH = Path(__file__).resolve()
 ICON_PATH = RECEIVER_DIR / "snaplink.ico"
 LOG_PATH = RECEIVER_DIR / "receiver.log"
-MUTEX_NAME = "Global\\SnapLinkReceiverSingleInstanceMutex"
+MUTEX_NAME = "Local\\SnapLinkReceiverSingleInstanceMutex"
 APP_USER_MODEL_ID = "com.snaplink.receiver"
 
 
 def acquire_single_instance_mutex() -> int | None:
     kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_bool
     handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
     if not handle:
         return None
@@ -578,17 +582,22 @@ class SnapLinkTrayApp:
             f"SnapLink Receiver (:{self.config.port})",
             menu=self._build_menu(),
         )
-        if self._show_on_start:
-            threading.Timer(0.6, self.show_status_window).start()
-        else:
-            threading.Timer(
-                0.8,
-                lambda: self.notify(
-                    "SnapLink đang chạy nền",
-                    f"Cổng {self.config.port} — Bấm đúp icon để xem mã ghép đôi",
-                ),
-            ).start()
-        self._icon.run()
+
+        def _on_setup(icon: pystray.Icon) -> None:
+            icon.visible = True
+            logging.info("Tray icon visible on port %s", self.config.port)
+            if self._show_on_start:
+                threading.Timer(0.3, self.show_status_window).start()
+            else:
+                try:
+                    icon.notify(
+                        f"Cổng {self.config.port} — Bấm đúp icon để xem mã ghép đôi",
+                        "SnapLink đang chạy nền",
+                    )
+                except Exception:
+                    pass
+
+        self._icon.run(setup=_on_setup)
 
     def stop(self) -> None:
         self._discovery.stop()
@@ -602,6 +611,16 @@ class SnapLinkTrayApp:
 
 
 def main() -> None:
+    # Under pythonw.exe stdout/stderr are None, which can break logging/werkzeug silently.
+    if sys.stdout is None or sys.stderr is None:
+        try:
+            log_stream = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+            if sys.stdout is None:
+                sys.stdout = log_stream
+            if sys.stderr is None:
+                sys.stderr = log_stream
+        except OSError:
+            pass
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
     except Exception:
@@ -616,12 +635,17 @@ def main() -> None:
         logging.info("SnapLinkReceiver already running; exiting duplicate instance.")
         return
 
+    logging.info("Starting SnapLinkReceiver (pid=%s, show=%s)", os.getpid(), "--show" in sys.argv)
     show_ui = "--show" in sys.argv
     app = SnapLinkTrayApp(show_on_start=show_ui)
     try:
         app.run()
+    except Exception:
+        logging.exception("Fatal error in SnapLinkReceiver")
     finally:
-        ctypes.windll.kernel32.CloseHandle(mutex)
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle(mutex)
 
 
 if __name__ == "__main__":
