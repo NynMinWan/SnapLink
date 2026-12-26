@@ -19,14 +19,16 @@ from werkzeug.serving import make_server
 from autostart import is_autostart_enabled, set_autostart
 from clipboard_win import copy_image_to_clipboard
 from config import ConfigStore, DEFAULT_RELEASES_DIR
-from icon_gen import create_tray_image
+from icon_gen import create_tray_image, save_ico
 from server import UdpDiscoveryServer, create_app, detect_local_ips, read_latest_release
 
 RECEIVER_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = RECEIVER_DIR / "config.json"
 SCRIPT_PATH = Path(__file__).resolve()
+ICON_PATH = RECEIVER_DIR / "snaplink.ico"
 LOG_PATH = RECEIVER_DIR / "receiver.log"
 MUTEX_NAME = "Global\\SnapLinkReceiverSingleInstanceMutex"
+APP_USER_MODEL_ID = "com.snaplink.receiver"
 
 
 def acquire_single_instance_mutex() -> int | None:
@@ -151,6 +153,28 @@ class SnapLinkTrayApp:
         t = threading.Thread(target=self._run_status_tk, daemon=True, name="SnapLinkStatusUI")
         t.start()
 
+    def _apply_taskbar_icon(self, root: tk.Tk, icon_path: Path) -> None:
+        try:
+            root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x0010
+            WM_SETICON = 0x0080
+            ICON_SMALL = 0
+            ICON_BIG = 1
+            h_big = ctypes.windll.user32.LoadImageW(
+                0, str(icon_path), IMAGE_ICON, 256, 256, LR_LOADFROMFILE
+            )
+            h_small = ctypes.windll.user32.LoadImageW(
+                0, str(icon_path), IMAGE_ICON, 32, 32, LR_LOADFROMFILE
+            )
+            if h_big:
+                ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, h_big)
+            if h_small:
+                ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_small)
+        except Exception:
+            pass
+
     def _apply_dark_titlebar(self, root: tk.Tk) -> None:
         try:
             root.update_idletasks()
@@ -172,6 +196,11 @@ class SnapLinkTrayApp:
             root.configure(bg="#0b1220")
             root.resizable(False, False)
 
+            icon_path = ICON_PATH if ICON_PATH.exists() else save_ico(ICON_PATH)
+            try:
+                root.iconbitmap(default=str(icon_path))
+            except Exception:
+                pass
             icon_photo = ImageTk.PhotoImage(create_tray_image(64))
             root.iconphoto(True, icon_photo)
             root._icon_ref = icon_photo  # type: ignore[attr-defined]
@@ -462,6 +491,7 @@ class SnapLinkTrayApp:
             pos_y = max(0, (screen_h - req_h) // 2 - 20)
             root.geometry(f"{req_w}x{req_h}+{pos_x}+{pos_y}")
             self._apply_dark_titlebar(root)
+            self._apply_taskbar_icon(root, icon_path)
 
             root.mainloop()
         except Exception as exc:
@@ -509,6 +539,10 @@ class SnapLinkTrayApp:
 
 
 def main() -> None:
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
     logging.basicConfig(
         filename=str(LOG_PATH),
         level=logging.INFO,
