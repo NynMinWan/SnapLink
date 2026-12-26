@@ -19,7 +19,7 @@ from werkzeug.serving import make_server
 from autostart import is_autostart_enabled, set_autostart
 from clipboard_win import copy_image_to_clipboard
 from config import ConfigStore, DEFAULT_RELEASES_DIR
-from icon_gen import create_tray_image, save_ico
+from icon_gen import create_circular_avatar, create_tray_image, save_ico
 from server import UdpDiscoveryServer, create_app, detect_local_ips, read_latest_release
 
 RECEIVER_DIR = Path(__file__).resolve().parent
@@ -204,8 +204,6 @@ class SnapLinkTrayApp:
             icon_photo = ImageTk.PhotoImage(create_tray_image(64))
             root.iconphoto(True, icon_photo)
             root._icon_ref = icon_photo  # type: ignore[attr-defined]
-            header_logo = ImageTk.PhotoImage(create_tray_image(42))
-            root._logo_ref = header_logo  # type: ignore[attr-defined]
 
             bg = "#0b1220"
             fg = "#f8fafc"
@@ -217,10 +215,71 @@ class SnapLinkTrayApp:
             container = tk.Frame(root, bg=bg, padx=20, pady=18)
             container.pack(fill="both", expand=True)
 
-            # Header
+            # Header with animated rotating pastel halo around laptop avatar
             header = tk.Frame(container, bg=bg)
             header.pack(fill="x", pady=(0, 14))
-            tk.Label(header, image=header_logo, bg=bg).pack(side="left")
+
+            halo_size = 64
+            avatar_size = 48
+            halo_canvas = tk.Canvas(
+                header,
+                width=halo_size,
+                height=halo_size,
+                bg=bg,
+                highlightthickness=0,
+                bd=0,
+                cursor="hand2",
+            )
+            halo_canvas.pack(side="left")
+
+            avatar_img = ImageTk.PhotoImage(create_circular_avatar(avatar_size))
+            root._avatar_ref = avatar_img  # type: ignore[attr-defined]
+
+            halo_colors = ["#7dd3fc", "#c4b5fd", "#f9a8d4", "#fef3c7", "#38bdf8"]
+            arc_ids = []
+            extent = 360 / len(halo_colors)
+            for idx, col in enumerate(halo_colors):
+                aid = halo_canvas.create_arc(
+                    4, 4, halo_size - 4, halo_size - 4,
+                    start=idx * extent,
+                    extent=extent + 6,
+                    style="arc",
+                    outline=col,
+                    width=3,
+                )
+                arc_ids.append(aid)
+
+            halo_canvas.create_oval(
+                7, 7, halo_size - 7, halo_size - 7,
+                fill=bg,
+                outline=bg,
+                width=2,
+            )
+            halo_canvas.create_image(halo_size // 2, halo_size // 2, image=avatar_img)
+
+            anim_state = {"angle": 0.0, "alive": True, "speed": 2.4}
+
+            def _boost_halo(_evt=None):
+                anim_state["speed"] = 14.0
+
+            halo_canvas.bind("<Button-1>", _boost_halo)
+
+            def _animate_halo():
+                if not anim_state["alive"]:
+                    return
+                anim_state["angle"] = (anim_state["angle"] + anim_state["speed"]) % 360.0
+                if anim_state["speed"] > 2.4:
+                    anim_state["speed"] = max(2.4, anim_state["speed"] * 0.9)
+                for idx, aid in enumerate(arc_ids):
+                    halo_canvas.itemconfig(aid, start=(anim_state["angle"] + idx * extent) % 360.0)
+                root.after(35, _animate_halo)
+
+            def _on_destroy(_evt=None):
+                if _evt is None or _evt.widget is root:
+                    anim_state["alive"] = False
+
+            root.bind("<Destroy>", _on_destroy)
+            root.after(35, _animate_halo)
 
             title_col = tk.Frame(header, bg=bg)
             title_col.pack(side="left", padx=(12, 0), fill="x", expand=True)
@@ -413,6 +472,9 @@ class SnapLinkTrayApp:
                 with self._state_lock:
                     cnt = self.received_count
                     last = self.last_received
+                if cnt > refresh._last_cnt:  # type: ignore[attr-defined]
+                    refresh._last_cnt = cnt  # type: ignore[attr-defined]
+                    anim_state["speed"] = 18.0
                 stats_var.set(f"Ảnh đã nhận phiên này: {cnt}  •  Gần nhất: {last}")
                 devs = self.config.devices
                 devices_var.set(
@@ -426,6 +488,7 @@ class SnapLinkTrayApp:
                     apk_var.set("Bản APK phát hành (OTA): chưa có file trong releases\\")
                 root.after(1500, refresh)
 
+            refresh._last_cnt = self.received_count  # type: ignore[attr-defined]
             refresh()
 
             # Actions Row

@@ -45,6 +45,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnInstallUpdate: Button
     private lateinit var cardPairing: View
     private lateinit var btnTogglePair: TextView
+    private lateinit var avatarHalo: AvatarHaloView
+    private var playedEntrance = false
 
     private var pendingApkFile: File? = null
     private var suppressSwitchCallback = false
@@ -87,6 +89,7 @@ class MainActivity : AppCompatActivity() {
         bindViews()
         renderInitialState()
         wireActions()
+        playEntranceAnimations()
 
         if (prefs.isPaired) {
             checkConnectionAndUpdates(silent = true)
@@ -145,6 +148,30 @@ class MainActivity : AppCompatActivity() {
         btnInstallUpdate = findViewById(R.id.btnInstallUpdate)
         cardPairing = findViewById(R.id.cardPairing)
         btnTogglePair = findViewById(R.id.btnTogglePair)
+        avatarHalo = findViewById(R.id.avatarHalo)
+    }
+
+    private fun playEntranceAnimations() {
+        if (playedEntrance) return
+        playedEntrance = true
+        avatarHalo.playEntranceAnimation()
+
+        val root = findViewById<android.widget.LinearLayout>(R.id.rootContent)
+        var delay = 60L
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            if (child.visibility != View.VISIBLE) continue
+            child.alpha = 0f
+            child.translationY = 26f * resources.displayMetrics.density
+            child.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(delay)
+                .setDuration(420L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(2.0f))
+                .start()
+            delay += 55L
+        }
     }
 
     private fun setPairingExpanded(expanded: Boolean) {
@@ -285,6 +312,7 @@ class MainActivity : AppCompatActivity() {
                     txtStatusTitle.text = "Đã kết nối: ${res.serverName}"
                     txtStatusDetail.text = "http://$host:$port — sẵn sàng Ctrl+V!"
                     setPairingExpanded(false)
+                    avatarHalo.pulse()
                     Toast.makeText(this, "Ghép đôi thành công!", Toast.LENGTH_SHORT).show()
                     checkUpdates(silent = true)
                 } else {
@@ -370,6 +398,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 txtLastSent.text = "Lần gửi gần nhất: ${prefs.lastSentSummary}"
                 if (ok == uris.size) {
+                    avatarHalo.pulse()
                     Toast.makeText(this, "Đã gửi $ok ảnh — Ctrl+V trên laptop luôn!", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(this, "Gửi $ok/${uris.size}: $err", Toast.LENGTH_LONG).show()
