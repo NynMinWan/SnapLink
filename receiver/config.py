@@ -126,6 +126,14 @@ class ConfigStore:
             self._data[key] = bool(value)
             self.save()
 
+    def set_save_dir(self, path: str | Path) -> Path:
+        target = Path(path).expanduser().resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self._data["save_dir"] = str(target)
+            self.save()
+        return target
+
     def regenerate_pair_code(self) -> str:
         with self._lock:
             code = generate_pair_code()

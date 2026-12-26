@@ -279,6 +279,27 @@ class TestReceiverServer(unittest.TestCase):
         )
         self.assertTrue(self.outbox.is_ignored_hash(phone_png))
 
+    def test_change_save_dir_persists_and_routes_uploads(self):
+        custom_dir = self.root / "my_custom_shots"
+        saved = self.config.set_save_dir(custom_dir)
+        self.assertEqual(saved, custom_dir.resolve())
+        self.assertTrue(custom_dir.is_dir())
+
+        reloaded = ConfigStore(self.config_path, default_save_dir=self.save_dir)
+        self.assertEqual(reloaded.save_dir.resolve(), custom_dir.resolve())
+
+        token = self._pair()
+        png = make_png_bytes((40, 200, 120))
+        res = self.client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(png), "custom.png")},
+            headers={"X-SnapLink-Token": token, "X-File-Id": "dir-1"},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res.status_code, 200)
+        saved_path = Path(res.get_json()["savedPath"])
+        self.assertEqual(saved_path.parent.resolve(), custom_dir.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

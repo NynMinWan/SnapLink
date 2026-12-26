@@ -9,7 +9,7 @@ import time
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 from typing import Any
 
 import pystray
@@ -176,6 +176,35 @@ class SnapLinkTrayApp:
         self.config.set_flag("auto_send_clipboard", not self.config.auto_send_clipboard)
         icon.update_menu()
 
+    def _choose_save_dir_dialog(self, parent: tk.Misc | None = None) -> Path | None:
+        chosen = filedialog.askdirectory(
+            parent=parent,
+            initialdir=str(self.config.save_dir),
+            title="Chọn thư mục lưu ảnh SnapLink",
+            mustexist=False,
+        )
+        if not chosen:
+            return None
+        try:
+            new_dir = self.config.set_save_dir(chosen)
+            self.notify("SnapLink", f"Đã đổi thư mục lưu: {new_dir}")
+            return new_dir
+        except OSError as exc:
+            messagebox.showerror("SnapLink", f"Không dùng được thư mục này:\n{exc}", parent=parent)
+            return None
+
+    def _choose_save_dir_from_tray(self, icon, item) -> None:
+        def _worker():
+            tmp = tk.Tk()
+            tmp.withdraw()
+            tmp.attributes("-topmost", True)
+            try:
+                self._choose_save_dir_dialog(parent=tmp)
+            finally:
+                tmp.destroy()
+
+        threading.Thread(target=_worker, daemon=True, name="SnapLinkPickDir").start()
+
     def _toggle_autostart(self, icon, item) -> None:
         target = not is_autostart_enabled()
         try:
@@ -223,6 +252,10 @@ class SnapLinkTrayApp:
             pystray.MenuItem(
                 "Mở thư mục ảnh đã nhận",
                 lambda icon, item: open_folder(self.config.save_dir),
+            ),
+            pystray.MenuItem(
+                "Đổi thư mục lưu ảnh...",
+                self._choose_save_dir_from_tray,
             ),
             pystray.MenuItem(
                 "Mở thư mục APK (releases)",
@@ -539,25 +572,84 @@ class SnapLinkTrayApp:
                 if self._icon:
                     self._icon.update_menu()
 
-            for text, var, cmd in [
-                ("Tự copy ảnh từ ĐT vào Clipboard (Ctrl+V)", auto_copy_var, on_toggle_copy),
-                ("Tự bắn ảnh chụp laptop → ĐT (Win+Shift+S)", auto_send_var, on_toggle_send),
-                (f"Tự lưu bản sao ({self.config.save_dir})", auto_save_var, on_toggle_save),
-                ("Khởi động cùng Windows (chạy ẩn)", autostart_var, on_toggle_boot),
-            ]:
-                tk.Checkbutton(
-                    toggle_card,
-                    text=text,
-                    variable=var,
-                    command=cmd,
-                    bg=card,
-                    fg=fg,
-                    selectcolor="#0f172a",
-                    activebackground=card,
-                    activeforeground=fg,
-                    cursor="hand2",
-                    font=("Segoe UI", 9),
-                ).pack(anchor="w", pady=2)
+            save_label_var = tk.StringVar(value=f"Tự lưu bản sao ({self.config.save_dir})")
+
+            def pick_save_dir():
+                new_dir = self._choose_save_dir_dialog(parent=root)
+                if new_dir is not None:
+                    save_label_var.set(f"Tự lưu bản sao ({new_dir})")
+
+            tk.Checkbutton(
+                toggle_card,
+                text="Tự copy ảnh từ ĐT vào Clipboard (Ctrl+V)",
+                variable=auto_copy_var,
+                command=on_toggle_copy,
+                bg=card,
+                fg=fg,
+                selectcolor="#0f172a",
+                activebackground=card,
+                activeforeground=fg,
+                cursor="hand2",
+                font=("Segoe UI", 9),
+            ).pack(anchor="w", pady=2)
+
+            tk.Checkbutton(
+                toggle_card,
+                text="Tự bắn ảnh chụp laptop → ĐT (Win+Shift+S)",
+                variable=auto_send_var,
+                command=on_toggle_send,
+                bg=card,
+                fg=fg,
+                selectcolor="#0f172a",
+                activebackground=card,
+                activeforeground=fg,
+                cursor="hand2",
+                font=("Segoe UI", 9),
+            ).pack(anchor="w", pady=2)
+
+            save_row = tk.Frame(toggle_card, bg=card)
+            save_row.pack(fill="x", pady=2)
+            tk.Checkbutton(
+                save_row,
+                textvariable=save_label_var,
+                variable=auto_save_var,
+                command=on_toggle_save,
+                bg=card,
+                fg=fg,
+                selectcolor="#0f172a",
+                activebackground=card,
+                activeforeground=fg,
+                cursor="hand2",
+                font=("Segoe UI", 9),
+            ).pack(side="left", anchor="w")
+            tk.Button(
+                save_row,
+                text="Đổi thư mục",
+                command=pick_save_dir,
+                font=("Segoe UI", 8, "bold"),
+                bg="#22314a",
+                fg="#7dd3fc",
+                activebackground="#0284c7",
+                activeforeground="white",
+                relief="flat",
+                cursor="hand2",
+                padx=8,
+                pady=2,
+            ).pack(side="right")
+
+            tk.Checkbutton(
+                toggle_card,
+                text="Khởi động cùng Windows (chạy ẩn)",
+                variable=autostart_var,
+                command=on_toggle_boot,
+                bg=card,
+                fg=fg,
+                selectcolor="#0f172a",
+                activebackground=card,
+                activeforeground=fg,
+                cursor="hand2",
+                font=("Segoe UI", 9),
+            ).pack(anchor="w", pady=2)
 
             # Status Card
             status_card = make_card()
