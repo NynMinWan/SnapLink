@@ -18,7 +18,7 @@ from PIL import Image
 from config import ConfigStore
 
 DISCOVERY_REQUEST = b"SNAPLINK_DISCOVER_V1"
-SERVER_VERSION = "1.0.4"
+SERVER_VERSION = "1.0.5"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_FORMAT_EXT = {
     "PNG": ".png",
@@ -121,6 +121,7 @@ def create_app(
         return jsonify(
             {
                 "service": "snaplink",
+                "serverId": config.server_id,
                 "name": hostname,
                 "serverVersion": SERVER_VERSION,
                 "port": config.port,
@@ -143,6 +144,7 @@ def create_app(
             {
                 "ok": True,
                 "token": token,
+                "serverId": config.server_id,
                 "serverName": hostname,
                 "port": config.port,
             }
@@ -155,6 +157,7 @@ def create_app(
         return jsonify(
             {
                 "ok": True,
+                "serverId": config.server_id,
                 "name": hostname,
                 "serverVersion": SERVER_VERSION,
                 "autoCopy": config.auto_copy,
@@ -323,6 +326,7 @@ class UdpDiscoveryServer:
             reply = json.dumps(
                 {
                     "service": "snaplink",
+                    "serverId": self.config.server_id,
                     "name": hostname,
                     "port": self.config.port,
                     "versionCode": release["versionCode"] if release else 0,

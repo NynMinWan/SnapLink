@@ -19,6 +19,10 @@ class PrefsStore(context: Context) {
         get() = prefs.getString(KEY_SERVER_NAME, "") ?: ""
         set(value) = prefs.edit().putString(KEY_SERVER_NAME, value).apply()
 
+    var serverId: String
+        get() = prefs.getString(KEY_SERVER_ID, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_SERVER_ID, value.trim()).apply()
+
     var token: String
         get() = prefs.getString(KEY_TOKEN, "") ?: ""
         set(value) = prefs.edit().putString(KEY_TOKEN, value.trim()).apply()
@@ -87,6 +91,7 @@ class PrefsStore(context: Context) {
         private const val KEY_HOST = "server_host"
         private const val KEY_PORT = "server_port"
         private const val KEY_SERVER_NAME = "server_name"
+        private const val KEY_SERVER_ID = "server_id"
         private const val KEY_TOKEN = "token"
         private const val KEY_AUTO_SYNC = "auto_sync"
         private const val KEY_LAST_SENT_SEC = "last_sent_sec"

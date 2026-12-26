@@ -13,8 +13,8 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
 
-data class PairResult(val ok: Boolean, val token: String = "", val serverName: String = "", val error: String = "")
-data class PingResult(val ok: Boolean, val serverName: String = "", val error: String = "")
+data class PairResult(val ok: Boolean, val token: String = "", val serverName: String = "", val serverId: String = "", val error: String = "")
+data class PingResult(val ok: Boolean, val serverName: String = "", val serverId: String = "", val reconnectedHost: String = "", val reconnectedPort: Int = 0, val unauthorized: Boolean = false, val error: String = "")
 data class UploadResult(val ok: Boolean, val copied: Boolean = false, val duplicate: Boolean = false, val error: String = "")
 data class VersionInfo(
     val ok: Boolean,
@@ -71,7 +71,8 @@ object LanClient {
                 PairResult(
                     ok = true,
                     token = json.optString("token"),
-                    serverName = json.optString("serverName", host)
+                    serverName = json.optString("serverName", host),
+                    serverId = json.optString("serverId", "")
                 )
             } else {
                 val err = if (code == 403) "Sai mã ghép đôi 6 số" else "Lỗi ghép đôi ($code)"
@@ -84,28 +85,76 @@ object LanClient {
 
     fun ping(prefs: PrefsStore): PingResult {
         if (!prefs.isPaired) return PingResult(false, error = "Chưa ghép đôi")
+        return pingHost(prefs.serverHost, prefs.serverPort, prefs.token, prefs.serverName)
+    }
+
+    fun pingHost(host: String, port: Int, token: String, fallbackName: String = host): PingResult {
         return try {
-            val conn = (URL("${baseUrl(prefs.serverHost, prefs.serverPort)}/api/ping")
+            val conn = (URL("${baseUrl(host, port)}/api/ping")
                 .openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = 5000
-                setRequestProperty("X-SnapLink-Token", prefs.token)
+                connectTimeout = 3500
+                readTimeout = 4000
+                setRequestProperty("X-SnapLink-Token", token)
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
             if (code == 401) {
-                PingResult(false, error = "Token hết hạn — hãy ghép đôi lại")
+                PingResult(false, unauthorized = true, error = "Token hết hạn — hãy ghép đôi lại")
             } else if (code in 200..299) {
                 val json = JSONObject(text)
-                PingResult(true, serverName = json.optString("name", prefs.serverName))
+                PingResult(
+                    ok = true,
+                    serverName = json.optString("name", fallbackName),
+                    serverId = json.optString("serverId", "")
+                )
             } else {
                 PingResult(false, error = "HTTP $code")
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             PingResult(false, error = "Không thấy laptop")
         }
+    }
+
+    /**
+     * Silently reconnects to a previously paired laptop on the same Wi-Fi without asking for
+     * the 6-digit pair code again — even if DHCP assigned the laptop a brand-new IP address.
+     */
+    fun tryReconnectSavedLaptop(context: Context, prefs: PrefsStore): PingResult {
+        if (prefs.token.isBlank()) return PingResult(false, error = "Chưa ghép đôi")
+
+        // 1. Fast path: saved host:port still answers our saved token
+        if (prefs.serverHost.isNotBlank()) {
+            val direct = ping(prefs)
+            if (direct.ok) {
+                if (direct.serverId.isNotBlank()) prefs.serverId = direct.serverId
+                if (direct.serverName.isNotBlank()) prefs.serverName = direct.serverName
+                return direct
+            }
+            if (direct.unauthorized) return direct
+        }
+
+        // 2. Fallback: laptop IP changed on Wi-Fi — broadcast UDP and test saved token silently
+        val servers = DiscoveryClient.discoverAll(context, timeoutMs = 2200, stopOnFirst = false)
+        val ordered = servers.sortedByDescending { candidate ->
+            when {
+                prefs.serverId.isNotBlank() && candidate.serverId == prefs.serverId -> 2
+                prefs.serverName.isNotBlank() && candidate.name.equals(prefs.serverName, ignoreCase = true) -> 1
+                else -> 0
+            }
+        }
+        for (candidate in ordered) {
+            val p = pingHost(candidate.host, candidate.port, prefs.token, candidate.name)
+            if (p.ok) {
+                prefs.serverHost = candidate.host
+                prefs.serverPort = candidate.port
+                prefs.serverName = p.serverName
+                if (p.serverId.isNotBlank()) prefs.serverId = p.serverId
+                return p.copy(reconnectedHost = candidate.host, reconnectedPort = candidate.port)
+            }
+        }
+        return PingResult(false, error = "Chưa thấy laptop đã ghép cùng Wi-Fi")
     }
 
     fun uploadImage(

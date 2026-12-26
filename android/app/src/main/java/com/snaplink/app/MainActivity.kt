@@ -316,18 +316,31 @@ class MainActivity : AppCompatActivity() {
     private fun runDiscovery() {
         txtStatusDetail.text = "Đang tìm laptop cùng mạng Wi-Fi..."
         executor.execute {
+            // If previously paired, silently reconnect without asking for the 6-digit code!
+            if (prefs.token.isNotBlank()) {
+                val auto = LanClient.tryReconnectSavedLaptop(applicationContext, prefs)
+                if (auto.ok) {
+                    runOnUiThread {
+                        edtServerAddress.setText(prefs.serverAddressLabel())
+                        setConnectedPill(true)
+                        setPairingExpanded(false)
+                        txtStatusTitle.text = "Đã kết nối: ${auto.serverName}"
+                        txtStatusDetail.text = "Tự kết nối lại: http://${prefs.serverAddressLabel()}"
+                        avatarHalo.pulse()
+                        Toast.makeText(this, "Đã tự kết nối lại ${auto.serverName}!", Toast.LENGTH_SHORT).show()
+                    }
+                    checkUpdatesInternal(silent = true)
+                    return@execute
+                }
+            }
+
             val found = DiscoveryClient.discover(applicationContext, timeoutMs = 2500)
             runOnUiThread {
                 if (found != null) {
                     edtServerAddress.setText("${found.host}:${found.port}")
-                    if (!prefs.isPaired || found.host != prefs.serverHost || found.port != prefs.serverPort) {
-                        setPairingExpanded(true)
-                        txtStatusDetail.text =
-                            "Tìm thấy ${found.name} (${found.host}:${found.port}) — nhập mã 6 số rồi bấm Ghép đôi."
-                    } else {
-                        txtStatusDetail.text =
-                            "Laptop đang online tại http://${found.host}:${found.port}"
-                    }
+                    setPairingExpanded(true)
+                    txtStatusDetail.text =
+                        "Tìm thấy ${found.name} (${found.host}:${found.port}) — nhập mã 6 số lần đầu rồi bấm Ghép đôi."
                     Toast.makeText(this, "Đã tìm thấy ${found.name}!", Toast.LENGTH_SHORT).show()
                 } else {
                     txtStatusDetail.text =
@@ -357,6 +370,7 @@ class MainActivity : AppCompatActivity() {
                     prefs.serverHost = host
                     prefs.serverPort = port
                     prefs.serverName = res.serverName
+                    if (res.serverId.isNotBlank()) prefs.serverId = res.serverId
                     prefs.token = res.token
                     edtPairCode.setText("")
                     setConnectedPill(true)
@@ -376,14 +390,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun checkConnectionAndUpdates(silent: Boolean) {
         executor.execute {
-            val ping = LanClient.ping(prefs)
+            val ping = LanClient.tryReconnectSavedLaptop(applicationContext, prefs)
             runOnUiThread {
                 if (ping.ok) {
                     prefs.serverName = ping.serverName
+                    edtServerAddress.setText(prefs.serverAddressLabel())
                     setConnectedPill(true)
-                    txtStatusTitle.text = "Đang kết nối: ${ping.serverName}"
-                    txtStatusDetail.text = "http://${prefs.serverAddressLabel()} — sẵn sàng Ctrl+V"
-                    if (!silent) Toast.makeText(this, "Kết nối tốt!", Toast.LENGTH_SHORT).show()
+                    setPairingExpanded(false)
+                    txtStatusTitle.text = "Đã kết nối: ${ping.serverName}"
+                    txtStatusDetail.text = if (ping.reconnectedHost.isNotBlank()) {
+                        "Tự cập nhật IP mới: http://${prefs.serverAddressLabel()}"
+                    } else {
+                        "http://${prefs.serverAddressLabel()} — sẵn sàng Ctrl+V"
+                    }
+                    if (!silent) {
+                        avatarHalo.pulse()
+                        Toast.makeText(this, "Kết nối tốt!", Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     setConnectedPill(false)
                     txtStatusDetail.text = ping.error

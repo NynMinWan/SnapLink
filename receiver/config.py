@@ -39,6 +39,7 @@ class ConfigStore:
 
             changed = False
             defaults: dict[str, Any] = {
+                "server_id": secrets.token_hex(12),
                 "port": DEFAULT_PORT,
                 "udp_port": DEFAULT_UDP_PORT,
                 "pair_code": generate_pair_code(),
@@ -68,6 +69,11 @@ class ConfigStore:
                 encoding="utf-8",
             )
             os.replace(tmp, self.path)
+
+    @property
+    def server_id(self) -> str:
+        with self._lock:
+            return str(self._data["server_id"])
 
     @property
     def port(self) -> int:

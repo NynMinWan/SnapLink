@@ -213,6 +213,24 @@ class TestReceiverServer(unittest.TestCase):
         time.sleep(0.45)
         self.assertTrue(self.shutdown_called)
 
+    def test_server_id_is_stable_and_exposed_for_silent_reconnect(self):
+        pair_res = self.client.post(
+            "/api/pair",
+            json={"pairCode": self.config.pair_code, "deviceName": "Galaxy A35"},
+        ).get_json()
+        sid = pair_res["serverId"]
+        self.assertTrue(len(sid) >= 16)
+        health = self.client.get("/api/health").get_json()
+        ping = self.client.get(
+            "/api/ping", headers={"X-SnapLink-Token": pair_res["token"]}
+        ).get_json()
+        self.assertEqual(health["serverId"], sid)
+        self.assertEqual(ping["serverId"], sid)
+        # Reloading config preserves both server_id and saved token
+        reloaded = ConfigStore(self.config_path, default_save_dir=self.save_dir)
+        self.assertEqual(reloaded.server_id, sid)
+        self.assertTrue(reloaded.is_valid_token(pair_res["token"]))
+
 
 if __name__ == "__main__":
     unittest.main()

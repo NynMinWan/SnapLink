@@ -10,6 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -28,6 +32,7 @@ class ScreenshotSyncService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private var observer: ContentObserver? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val scanRunnable = Runnable {
         worker.execute { scanNewScreenshots() }
@@ -77,6 +82,7 @@ class ScreenshotSyncService : Service() {
         }
 
         registerMediaObserver()
+        registerWifiReconnectCallback()
         mainHandler.removeCallbacks(updateCheckRunnable)
         mainHandler.postDelayed(updateCheckRunnable, 15_000L)
         return START_STICKY
@@ -98,6 +104,31 @@ class ScreenshotSyncService : Service() {
             obs
         )
         observer = obs
+    }
+
+    private fun registerWifiReconnectCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!prefs.autoSyncEnabled || prefs.token.isBlank()) return
+                worker.execute {
+                    val res = LanClient.tryReconnectSavedLaptop(applicationContext, prefs)
+                    if (res.ok) {
+                        updateNotification("Đã tự kết nối lại ${res.serverName}")
+                        scanNewScreenshots()
+                    }
+                }
+            }
+        }
+        try {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
     }
 
     private fun scanNewScreenshots() {
@@ -187,6 +218,22 @@ class ScreenshotSyncService : Service() {
                         prefs.lastSentSummary = "$timeStr — $name ($status)"
                         updateNotification("Đã gửi lúc $timeStr ($status)")
                     } else {
+                        // Laptop IP may have changed on DHCP — silently reconnect with saved token & retry once
+                        val reconnected = LanClient.tryReconnectSavedLaptop(applicationContext, prefs)
+                        if (reconnected.ok) {
+                            val retryRes = LanClient.uploadImage(this, prefs, uri, name, fileId)
+                            if (retryRes.ok) {
+                                prefs.markSentId(fileId)
+                                if (dateAdded > prefs.lastSentTimestampSec) {
+                                    prefs.lastSentTimestampSec = dateAdded
+                                }
+                                val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                                val status = if (retryRes.copied) "Ctrl+V sẵn sàng" else "đã gửi"
+                                prefs.lastSentSummary = "$timeStr — $name ($status)"
+                                updateNotification("Đã tự kết nối & gửi lúc $timeStr")
+                                continue
+                            }
+                        }
                         updateNotification("Gửi thất bại: ${res.error}")
                         scheduleRetry()
                     }
@@ -265,6 +312,14 @@ class ScreenshotSyncService : Service() {
             }
         }
         observer = null
+        networkCallback?.let {
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(it)
+            } catch (_: Exception) {
+            }
+        }
+        networkCallback = null
         mainHandler.removeCallbacksAndMessages(null)
         worker.shutdownNow()
         super.onDestroy()
