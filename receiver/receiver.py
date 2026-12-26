@@ -191,11 +191,29 @@ class SnapLinkTrayApp:
             hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
             if not hwnd:
                 hwnd = root.winfo_id()
-            val = ctypes.c_int(1)
+            dark = ctypes.c_int(1)
             for attr in (20, 19):  # Windows 11/10 DWMWA_USE_IMMERSIVE_DARK_MODE
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                    hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
+                    hwnd, attr, ctypes.byref(dark), ctypes.sizeof(dark)
                 )
+            # Match exact app background #0B1220 (COLORREF = 0x00BBGGRR) on Windows 11
+            def _colorref(hex_rgb: str) -> ctypes.c_uint32:
+                h = hex_rgb.lstrip("#")
+                r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+                return ctypes.c_uint32((b << 16) | (g << 8) | r)
+
+            caption_col = _colorref("#0B1220")
+            border_col = _colorref("#26354D")
+            text_col = _colorref("#F8FAFC")
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, 35, ctypes.byref(caption_col), ctypes.sizeof(caption_col)  # DWMWA_CAPTION_COLOR
+            )
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col)    # DWMWA_BORDER_COLOR
+            )
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, 36, ctypes.byref(text_col), ctypes.sizeof(text_col)        # DWMWA_TEXT_COLOR
+            )
         except Exception:
             pass
 
