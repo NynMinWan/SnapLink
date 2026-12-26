@@ -17,7 +17,12 @@ from PIL import Image, ImageTk
 from werkzeug.serving import make_server
 
 from autostart import is_autostart_enabled, set_autostart
-from clipboard_win import copy_image_to_clipboard
+from clipboard_win import (
+    copy_image_to_clipboard,
+    get_clipboard_sequence_number,
+    image_bytes_to_dib_and_png,
+    read_image_from_clipboard,
+)
 from config import ConfigStore, DEFAULT_RELEASES_DIR
 from icon_gen import (
     create_circular_avatar,
@@ -26,7 +31,14 @@ from icon_gen import (
     create_tray_image,
     save_ico,
 )
-from server import SERVER_VERSION, UdpDiscoveryServer, create_app, detect_local_ips, read_latest_release
+from server import (
+    SERVER_VERSION,
+    OutboxStore,
+    UdpDiscoveryServer,
+    create_app,
+    detect_local_ips,
+    read_latest_release,
+)
 
 RECEIVER_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = RECEIVER_DIR / "config.json"
@@ -65,13 +77,18 @@ class SnapLinkTrayApp:
         self.config.save_dir.mkdir(parents=True, exist_ok=True)
 
         self.received_count = 0
+        self.sent_to_phone_count = 0
         self.last_received: str = "Chưa có ảnh nào"
         self._state_lock = threading.Lock()
         self._window_open = threading.Event()
+        self._stop_event = threading.Event()
         self._show_on_start = show_on_start
         self._icon: pystray.Icon | None = None
         self._http_server = None
         self._discovery = UdpDiscoveryServer(self.config, self.releases_dir)
+        self.outbox = OutboxStore()
+        self._last_sent_clip_sha: str = ""
+        self._last_clip_seq: int = get_clipboard_sequence_number()
 
         self.flask_app = create_app(
             config=self.config,
@@ -80,13 +97,56 @@ class SnapLinkTrayApp:
             notify_fn=self.notify,
             on_received_fn=self._on_received,
             on_shutdown_fn=self.stop,
+            outbox=self.outbox,
         )
 
     def _copy_clipboard(self, data: bytes) -> bool:
+        try:
+            _, png_bytes = image_bytes_to_dib_and_png(data)
+            self.outbox.mark_ignored_hash(png_bytes)
+        except Exception:
+            pass
         ok = copy_image_to_clipboard(data)
-        if not ok:
+        if ok:
+            self._last_clip_seq = get_clipboard_sequence_number()
+        else:
             logging.warning("Failed to copy image to Windows clipboard")
         return ok
+
+    def send_current_clipboard(self, manual: bool = False) -> bool:
+        import hashlib
+
+        img_bytes = read_image_from_clipboard()
+        if not img_bytes:
+            if manual:
+                self.notify("SnapLink", "Clipboard laptop chưa có ảnh để gửi")
+            return False
+        sha = hashlib.sha256(img_bytes).hexdigest()
+        if not manual:
+            if self.outbox.is_ignored_hash(img_bytes) or sha == self._last_sent_clip_sha:
+                return False
+        self._last_sent_clip_sha = sha
+        self.outbox.enqueue(img_bytes)
+        with self._state_lock:
+            self.sent_to_phone_count += 1
+        self.notify("SnapLink", f"Đã đẩy ảnh laptop → điện thoại ({len(img_bytes) // 1024} KB)")
+        return True
+
+    def _watch_clipboard(self) -> None:
+        while not self._stop_event.is_set():
+            time.sleep(0.5)
+            seq = get_clipboard_sequence_number()
+            if seq == self._last_clip_seq:
+                continue
+            self._last_clip_seq = seq
+            if not self.config.auto_send_clipboard:
+                continue
+            # Tiny delay so Snipping Tool finishes writing all clipboard formats
+            time.sleep(0.15)
+            try:
+                self.send_current_clipboard(manual=False)
+            except Exception:
+                logging.exception("Clipboard watch error")
 
     def _on_received(self, info: dict[str, Any]) -> None:
         with self._state_lock:
@@ -110,6 +170,10 @@ class SnapLinkTrayApp:
 
     def _toggle_auto_save(self, icon, item) -> None:
         self.config.set_flag("auto_save", not self.config.auto_save)
+        icon.update_menu()
+
+    def _toggle_auto_send_clip(self, icon, item) -> None:
+        self.config.set_flag("auto_send_clipboard", not self.config.auto_send_clipboard)
         icon.update_menu()
 
     def _toggle_autostart(self, icon, item) -> None:
@@ -138,6 +202,17 @@ class SnapLinkTrayApp:
                 "Tự lưu bản sao",
                 self._toggle_auto_save,
                 checked=lambda item: self.config.auto_save,
+            ),
+            pystray.MenuItem(
+                "Tự bắn ảnh chụp laptop → ĐT",
+                self._toggle_auto_send_clip,
+                checked=lambda item: self.config.auto_send_clipboard,
+            ),
+            pystray.MenuItem(
+                "Gửi ảnh Clipboard sang ĐT ngay",
+                lambda icon, item: threading.Thread(
+                    target=self.send_current_clipboard, kwargs={"manual": True}, daemon=True
+                ).start(),
             ),
             pystray.MenuItem(
                 "Khởi động cùng Windows",
@@ -313,7 +388,7 @@ class SnapLinkTrayApp:
             ).pack(anchor="w")
             tk.Label(
                 title_col,
-                text="Laptop · Chụp màn hình → Ctrl+V",
+                text="Laptop ⇄ Android · Đồng bộ 2 chiều",
                 font=("Segoe UI", 9),
                 bg=bg,
                 fg=muted,
@@ -437,6 +512,7 @@ class SnapLinkTrayApp:
 
             auto_copy_var = tk.BooleanVar(value=self.config.auto_copy)
             auto_save_var = tk.BooleanVar(value=self.config.auto_save)
+            auto_send_var = tk.BooleanVar(value=self.config.auto_send_clipboard)
             autostart_var = tk.BooleanVar(value=is_autostart_enabled())
 
             def on_toggle_copy():
@@ -446,6 +522,11 @@ class SnapLinkTrayApp:
 
             def on_toggle_save():
                 self.config.set_flag("auto_save", auto_save_var.get())
+                if self._icon:
+                    self._icon.update_menu()
+
+            def on_toggle_send():
+                self.config.set_flag("auto_send_clipboard", auto_send_var.get())
                 if self._icon:
                     self._icon.update_menu()
 
@@ -459,7 +540,8 @@ class SnapLinkTrayApp:
                     self._icon.update_menu()
 
             for text, var, cmd in [
-                ("Tự copy ảnh vào Clipboard (Ctrl+V)", auto_copy_var, on_toggle_copy),
+                ("Tự copy ảnh từ ĐT vào Clipboard (Ctrl+V)", auto_copy_var, on_toggle_copy),
+                ("Tự bắn ảnh chụp laptop → ĐT (Win+Shift+S)", auto_send_var, on_toggle_send),
                 (f"Tự lưu bản sao ({self.config.save_dir})", auto_save_var, on_toggle_save),
                 ("Khởi động cùng Windows (chạy ẩn)", autostart_var, on_toggle_boot),
             ]:
@@ -522,7 +604,7 @@ class SnapLinkTrayApp:
 
             tk.Button(
                 btn_row,
-                text="Mở thư mục ảnh",
+                text="Mở ảnh",
                 command=lambda: open_folder(self.config.save_dir),
                 bg="#22314a",
                 fg=fg,
@@ -530,10 +612,27 @@ class SnapLinkTrayApp:
                 activeforeground=fg,
                 relief="flat",
                 cursor="hand2",
-                padx=12,
+                padx=10,
                 pady=7,
                 font=("Segoe UI", 9),
             ).pack(side="left")
+
+            tk.Button(
+                btn_row,
+                text="Gửi Clip → ĐT",
+                command=lambda: threading.Thread(
+                    target=self.send_current_clipboard, kwargs={"manual": True}, daemon=True
+                ).start(),
+                bg="#0c4a6e",
+                fg="#7dd3fc",
+                activebackground="#0284c7",
+                activeforeground="white",
+                relief="flat",
+                cursor="hand2",
+                padx=10,
+                pady=7,
+                font=("Segoe UI", 9, "bold"),
+            ).pack(side="left", padx=6)
 
             def revoke_devices():
                 if messagebox.askyesno("Thu hồi thiết bị", "Xóa tất cả thiết bị đã ghép đôi?"):
@@ -541,18 +640,18 @@ class SnapLinkTrayApp:
 
             tk.Button(
                 btn_row,
-                text="Xóa thiết bị cũ",
+                text="Xóa ĐT cũ",
                 command=revoke_devices,
-                bg="#7f1d1d",
-                fg=fg,
-                activebackground="#991b1b",
-                activeforeground=fg,
+                bg="#22314a",
+                fg="#fca5a5",
+                activebackground="#7f1d1d",
+                activeforeground="#ffffff",
                 relief="flat",
                 cursor="hand2",
-                padx=11,
+                padx=9,
                 pady=7,
                 font=("Segoe UI", 9),
-            ).pack(side="left", padx=8)
+            ).pack(side="left")
 
             tk.Button(
                 btn_row,
@@ -609,6 +708,10 @@ class SnapLinkTrayApp:
             target=self._http_server.serve_forever, daemon=True, name="SnapLinkHTTP"
         )
         t.start()
+        cw = threading.Thread(
+            target=self._watch_clipboard, daemon=True, name="SnapLinkClipWatch"
+        )
+        cw.start()
 
     def run(self) -> None:
         self._start_servers()
@@ -636,6 +739,7 @@ class SnapLinkTrayApp:
         self._icon.run(setup=_on_setup)
 
     def stop(self) -> None:
+        self._stop_event.set()
         self._discovery.stop()
         if self._http_server is not None:
             try:

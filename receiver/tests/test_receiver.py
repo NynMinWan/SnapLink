@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from clipboard_win import image_bytes_to_dib_and_png
 from config import ConfigStore
-from server import create_app
+from server import OutboxStore, create_app
 
 
 def make_png_bytes(color=(30, 144, 255), size=(32, 32), mode="RGB") -> bytes:
@@ -33,12 +33,14 @@ class TestReceiverServer(unittest.TestCase):
         self.copied = []
         self.notifications = []
         self.shutdown_called = False
+        self.outbox = OutboxStore()
         self.app = create_app(
             config=self.config,
             releases_dir=self.releases_dir,
             clipboard_fn=lambda data: (self.copied.append(data), True)[1],
             notify_fn=lambda title, msg: self.notifications.append((title, msg)),
             on_shutdown_fn=lambda: setattr(self, "shutdown_called", True),
+            outbox=self.outbox,
         )
         self.client = self.app.test_client()
 
@@ -230,6 +232,52 @@ class TestReceiverServer(unittest.TestCase):
         reloaded = ConfigStore(self.config_path, default_save_dir=self.save_dir)
         self.assertEqual(reloaded.server_id, sid)
         self.assertTrue(reloaded.is_valid_token(pair_res["token"]))
+
+    def test_outbox_reverse_direction_and_ping_pong_guard(self):
+        self.assertEqual(self.client.get("/api/outbox").status_code, 401)
+        token_a = self._pair("Phone A")
+        token_b = self._pair("Phone B")
+
+        png = make_png_bytes((255, 200, 50))
+        meta = self.outbox.enqueue(png, "laptop_shot.png")
+
+        # Both paired devices see pending item independently
+        list_a = self.client.get("/api/outbox", headers={"X-SnapLink-Token": token_a}).get_json()
+        self.assertEqual(len(list_a["items"]), 1)
+        self.assertEqual(list_a["items"][0]["id"], meta["id"])
+
+        dl = self.client.get(
+            f"/api/outbox/{meta['id']}", headers={"X-SnapLink-Token": token_a}
+        )
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(dl.data, png)
+        dl.close()
+
+        self.assertEqual(
+            self.client.post(
+                f"/api/outbox/{meta['id']}/ack", headers={"X-SnapLink-Token": token_a}
+            ).status_code,
+            200,
+        )
+        # Acked for Phone A, still pending for Phone B
+        self.assertEqual(
+            len(self.client.get("/api/outbox", headers={"X-SnapLink-Token": token_a}).get_json()["items"]),
+            0,
+        )
+        self.assertEqual(
+            len(self.client.get("/api/outbox", headers={"X-SnapLink-Token": token_b}).get_json()["items"]),
+            1,
+        )
+
+        # Phone upload marks hash ignored so laptop watcher won't bounce it back
+        phone_png = make_png_bytes((10, 90, 200))
+        self.client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(phone_png), "from_phone.png")},
+            headers={"X-SnapLink-Token": token_a, "X-File-Id": "echo-1"},
+            content_type="multipart/form-data",
+        )
+        self.assertTrue(self.outbox.is_ignored_hash(phone_png))
 
 
 if __name__ == "__main__":

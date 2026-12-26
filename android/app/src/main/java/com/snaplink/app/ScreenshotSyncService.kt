@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -16,21 +19,27 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ScreenshotSyncService : Service() {
 
     private lateinit var prefs: PrefsStore
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val outboxRunning = AtomicBoolean(false)
+    private var outboxThread: Thread? = null
     private var observer: ContentObserver? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -83,6 +92,7 @@ class ScreenshotSyncService : Service() {
 
         registerMediaObserver()
         registerWifiReconnectCallback()
+        startOutboxLoop()
         mainHandler.removeCallbacks(updateCheckRunnable)
         mainHandler.postDelayed(updateCheckRunnable, 15_000L)
         return START_STICKY
@@ -245,10 +255,131 @@ class ScreenshotSyncService : Service() {
         }
     }
 
+    private fun startOutboxLoop() {
+        if (!outboxRunning.compareAndSet(false, true)) return
+        outboxThread = Thread {
+            while (outboxRunning.get()) {
+                if (!prefs.autoSyncEnabled || !prefs.isPaired) {
+                    try {
+                        Thread.sleep(2000L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
+                val items = LanClient.pollOutbox(prefs, waitSec = 15)
+                if (items.isEmpty()) {
+                    try {
+                        Thread.sleep(300L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
+                for (item in items) {
+                    if (!outboxRunning.get()) break
+                    val bytes = LanClient.downloadOutboxBytes(prefs, item.id) ?: continue
+                    val savedUri = saveLaptopImageToGallery(bytes, item.filename)
+                    if (savedUri != null) {
+                        prefs.markSentId("pc-${item.id}")
+                        copyUriToClipboard(savedUri)
+                        showReceivedFromLaptopNotification(savedUri, item.sizeBytes)
+                        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                        updateNotification("Đã nhận ảnh từ laptop lúc $timeStr")
+                        LanClient.ackOutboxItem(prefs, item.id)
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            name = "SnapLinkOutbox"
+            start()
+        }
+    }
+
+    private fun saveLaptopImageToGallery(bytes: ByteArray, fileName: String): Uri? {
+        return try {
+            val cleanName = fileName.ifBlank { "laptop_${System.currentTimeMillis()}.png" }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, cleanName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SnapLink")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: return null
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                uri
+            } else {
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "SnapLink"
+                ).apply { mkdirs() }
+                val file = File(dir, cleanName)
+                FileOutputStream(file).use { it.write(bytes) }
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, cleanName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    @Suppress("DEPRECATION")
+                    put(MediaStore.Images.Media.DATA, file.absolutePath)
+                }
+                contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun copyUriToClipboard(uri: Uri) {
+        mainHandler.post {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@post
+                cm.setPrimaryClip(ClipData.newUri(contentResolver, "SnapLink", uri))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun showReceivedFromLaptopNotification(uri: Uri, sizeBytes: Long) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                RECEIVED_CHANNEL_ID,
+                "Ảnh nhận từ laptop",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            nm.createNotificationChannel(channel)
+        }
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "image/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            uri.hashCode(),
+            viewIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(this, RECEIVED_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_snaplink)
+            .setContentTitle("Đã nhận ảnh từ laptop")
+            .setContentText("Đã lưu vào Gallery (Pictures/SnapLink) • ${sizeBytes / 1024} KB")
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(RECEIVED_NOTIF_ID_BASE + (System.currentTimeMillis() % 1000).toInt(), notif)
+    }
+
     private fun isScreenshot(folderPath: String, fileName: String): Boolean {
         val p = folderPath.lowercase(Locale.getDefault())
         val n = fileName.lowercase(Locale.getDefault())
         if (n.startsWith(".pending-")) return false
+        if (p.contains("pictures/snaplink") || n.startsWith("laptop_")) return false
         return p.contains("screenshots") ||
             p.contains("screen_shots") ||
             n.startsWith("screenshot_") ||
@@ -305,6 +436,8 @@ class ScreenshotSyncService : Service() {
     }
 
     override fun onDestroy() {
+        outboxRunning.set(false)
+        outboxThread?.interrupt()
         observer?.let {
             try {
                 contentResolver.unregisterContentObserver(it)
@@ -329,7 +462,9 @@ class ScreenshotSyncService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "snaplink_sync"
+        private const val RECEIVED_CHANNEL_ID = "snaplink_received"
         private const val NOTIF_ID = 1001
+        private const val RECEIVED_NOTIF_ID_BASE = 3000
         private const val ACTION_STOP = "com.snaplink.app.STOP_SYNC"
         private const val UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000L
 

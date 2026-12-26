@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import secrets
 import socket
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -18,7 +19,7 @@ from PIL import Image
 from config import ConfigStore
 
 DISCOVERY_REQUEST = b"SNAPLINK_DISCOVER_V1"
-SERVER_VERSION = "1.0.5"
+SERVER_VERSION = "1.1.0"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_FORMAT_EXT = {
     "PNG": ".png",
@@ -89,6 +90,88 @@ def detect_local_ips() -> list[str]:
     return ips
 
 
+class OutboxStore:
+    """In-memory ring of laptop screenshots waiting to be pulled by paired phones."""
+
+    def __init__(self, max_items: int = 20):
+        self._max_items = max_items
+        self._items: deque[dict[str, Any]] = deque()
+        self._cond = threading.Condition()
+        self._seq = 0
+        self._ignore_hashes: deque[str] = deque(maxlen=60)
+
+    def mark_ignored_hash(self, data: bytes) -> None:
+        digest = hashlib.sha256(data).hexdigest()
+        with self._cond:
+            self._ignore_hashes.append(digest)
+
+    def is_ignored_hash(self, data: bytes) -> bool:
+        digest = hashlib.sha256(data).hexdigest()
+        with self._cond:
+            return digest in self._ignore_hashes
+
+    def enqueue(self, data: bytes, filename: str | None = None) -> dict[str, Any]:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        with self._cond:
+            self._seq += 1
+            item_id = f"pc-{int(time.time() * 1000)}-{self._seq}"
+            entry = {
+                "id": item_id,
+                "filename": filename or f"laptop_{stamp}_{self._seq}.png",
+                "bytes": data,
+                "sizeBytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "createdAt": int(time.time()),
+                "ackedBy": set(),
+            }
+            self._items.append(entry)
+            while len(self._items) > self._max_items:
+                self._items.popleft()
+            self._cond.notify_all()
+            return self._meta(entry)
+
+    @staticmethod
+    def _meta(entry: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": entry["id"],
+            "filename": entry["filename"],
+            "sizeBytes": entry["sizeBytes"],
+            "sha256": entry["sha256"],
+            "createdAt": entry["createdAt"],
+        }
+
+    def list_pending(self, device_key: str) -> list[dict[str, Any]]:
+        with self._cond:
+            return [self._meta(e) for e in self._items if device_key not in e["ackedBy"]]
+
+    def wait_pending(self, device_key: str, timeout_s: float = 15.0) -> list[dict[str, Any]]:
+        deadline = time.monotonic() + max(0.0, min(timeout_s, 25.0))
+        with self._cond:
+            while True:
+                pending = [self._meta(e) for e in self._items if device_key not in e["ackedBy"]]
+                if pending:
+                    return pending
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return []
+                self._cond.wait(timeout=remaining)
+
+    def get_item(self, item_id: str) -> tuple[dict[str, Any], bytes] | None:
+        with self._cond:
+            for e in self._items:
+                if e["id"] == item_id:
+                    return self._meta(e), e["bytes"]
+        return None
+
+    def ack(self, item_id: str, device_key: str) -> bool:
+        with self._cond:
+            for e in self._items:
+                if e["id"] == item_id:
+                    e["ackedBy"].add(device_key)
+                    return True
+        return False
+
+
 def create_app(
     config: ConfigStore,
     releases_dir: Path,
@@ -96,10 +179,12 @@ def create_app(
     notify_fn: Callable[[str, str], None] | None = None,
     on_received_fn: Callable[[dict[str, Any]], None] | None = None,
     on_shutdown_fn: Callable[[], None] | None = None,
+    outbox: OutboxStore | None = None,
 ) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
     releases_dir = Path(releases_dir)
+    outbox_store = outbox or OutboxStore()
 
     seen_ids: OrderedDict[str, dict[str, Any]] = OrderedDict()
     seen_lock = threading.Lock()
@@ -208,6 +293,7 @@ def create_app(
 
         copied = False
         if config.auto_copy:
+            outbox_store.mark_ignored_hash(raw)
             copied = bool(clipboard_fn(raw))
 
         result = {
@@ -264,6 +350,39 @@ def create_app(
             as_attachment=True,
             download_name=apk_path.name,
         )
+
+    @app.get("/api/outbox")
+    @require_token
+    def outbox_list():
+        token = request.headers.get("X-SnapLink-Token", "").strip()
+        wait_s = request.args.get("wait", type=float) or 0.0
+        items = (
+            outbox_store.wait_pending(token, timeout_s=wait_s)
+            if wait_s > 0
+            else outbox_store.list_pending(token)
+        )
+        return jsonify({"ok": True, "items": items})
+
+    @app.get("/api/outbox/<item_id>")
+    @require_token
+    def outbox_download(item_id: str):
+        found = outbox_store.get_item(item_id)
+        if found is None:
+            return jsonify({"ok": False, "error": "not_found"}), 404
+        meta, data = found
+        return send_file(
+            io.BytesIO(data),
+            mimetype="image/png",
+            as_attachment=False,
+            download_name=meta["filename"],
+        )
+
+    @app.post("/api/outbox/<item_id>/ack")
+    @require_token
+    def outbox_ack(item_id: str):
+        token = request.headers.get("X-SnapLink-Token", "").strip()
+        ok = outbox_store.ack(item_id, token)
+        return jsonify({"ok": ok})
 
     @app.post("/api/shutdown")
     @require_token

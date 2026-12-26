@@ -49,7 +49,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Android · Chụp màn hình → Ctrl+V"
+                    android:text="Android ⇄ Laptop · Đồng bộ 2 chiều"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -291,7 +291,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="Chụp xong ~1 giây dán Ctrl+V được ngay"
+                        android:text="ĐT → Ctrl+V lap · Win+Shift+S → Gallery ĐT"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>

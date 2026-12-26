@@ -46,6 +46,7 @@ class ConfigStore:
                 "tokens": [],
                 "auto_copy": True,
                 "auto_save": True,
+                "auto_send_clipboard": True,
                 "save_dir": str(self._default_save_dir),
             }
             for key, value in defaults.items():
@@ -101,6 +102,11 @@ class ConfigStore:
             return bool(self._data.get("auto_save", True))
 
     @property
+    def auto_send_clipboard(self) -> bool:
+        with self._lock:
+            return bool(self._data.get("auto_send_clipboard", True))
+
+    @property
     def save_dir(self) -> Path:
         with self._lock:
             return Path(self._data.get("save_dir", str(self._default_save_dir)))
@@ -114,7 +120,7 @@ class ConfigStore:
             ]
 
     def set_flag(self, key: str, value: bool) -> None:
-        if key not in ("auto_copy", "auto_save"):
+        if key not in ("auto_copy", "auto_save", "auto_send_clipboard"):
             raise ValueError(f"Unsupported flag: {key}")
         with self._lock:
             self._data[key] = bool(value)

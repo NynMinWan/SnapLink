@@ -15,6 +15,7 @@ import java.util.UUID
 
 data class PairResult(val ok: Boolean, val token: String = "", val serverName: String = "", val serverId: String = "", val error: String = "")
 data class PingResult(val ok: Boolean, val serverName: String = "", val serverId: String = "", val reconnectedHost: String = "", val reconnectedPort: Int = 0, val unauthorized: Boolean = false, val error: String = "")
+data class OutboxItem(val id: String, val filename: String, val sizeBytes: Long)
 data class UploadResult(val ok: Boolean, val copied: Boolean = false, val duplicate: Boolean = false, val error: String = "")
 data class VersionInfo(
     val ok: Boolean,
@@ -220,6 +221,69 @@ object LanClient {
             }
         } catch (e: Exception) {
             UploadResult(false, error = e.message ?: "Lỗi mạng")
+        }
+    }
+
+    fun pollOutbox(prefs: PrefsStore, waitSec: Int = 15): List<OutboxItem> {
+        if (!prefs.isPaired) return emptyList()
+        return try {
+            val conn = (URL("${baseUrl(prefs.serverHost, prefs.serverPort)}/api/outbox?wait=$waitSec")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = (waitSec + 8) * 1000
+                setRequestProperty("X-SnapLink-Token", prefs.token)
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = JSONObject(text).optJSONArray("items") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        OutboxItem(
+                            id = o.optString("id"),
+                            filename = o.optString("filename", "laptop.png"),
+                            sizeBytes = o.optLong("sizeBytes", 0L)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun downloadOutboxBytes(prefs: PrefsStore, itemId: String): ByteArray? {
+        if (!prefs.isPaired) return null
+        return try {
+            val conn = (URL("${baseUrl(prefs.serverHost, prefs.serverPort)}/api/outbox/$itemId")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = 30000
+                setRequestProperty("X-SnapLink-Token", prefs.token)
+            }
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.use { it.readBytes() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun ackOutboxItem(prefs: PrefsStore, itemId: String): Boolean {
+        if (!prefs.isPaired) return false
+        return try {
+            val conn = (URL("${baseUrl(prefs.serverHost, prefs.serverPort)}/api/outbox/$itemId/ack")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = 5000
+                setRequestProperty("X-SnapLink-Token", prefs.token)
+            }
+            conn.responseCode in 200..299
+        } catch (_: Exception) {
+            false
         }
     }
 

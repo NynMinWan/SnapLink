@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import ctypes
 import io
 import queue
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageGrab, ImageOps
 
 try:
     import win32clipboard  # type: ignore
@@ -61,6 +63,40 @@ def copy_image_to_clipboard(image_bytes: bytes, retries: int = 5, delay_s: float
             if attempt < retries - 1:
                 time.sleep(delay_s)
     return False
+
+
+def get_clipboard_sequence_number() -> int:
+    try:
+        return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+    except Exception:
+        return 0
+
+
+def read_image_from_clipboard() -> bytes | None:
+    """Read an image (or copied image file) from the Windows clipboard as PNG bytes."""
+    try:
+        grabbed = ImageGrab.grabclipboard()
+    except Exception:
+        return None
+    if grabbed is None:
+        return None
+
+    if isinstance(grabbed, Image.Image):
+        buf = io.BytesIO()
+        grabbed.save(buf, format="PNG")
+        return buf.getvalue()
+
+    if isinstance(grabbed, list) and grabbed:
+        first = Path(str(grabbed[0]))
+        if first.is_file() and first.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"):
+            try:
+                raw = first.read_bytes()
+                with Image.open(io.BytesIO(raw)) as img:
+                    img.verify()
+                return raw
+            except Exception:
+                return None
+    return None
 
 
 class ClipboardWorker:
