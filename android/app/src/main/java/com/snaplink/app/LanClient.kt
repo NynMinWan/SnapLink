@@ -224,8 +224,8 @@ object LanClient {
         }
     }
 
-    fun pollOutbox(prefs: PrefsStore, waitSec: Int = 15): List<OutboxItem> {
-        if (!prefs.isPaired) return emptyList()
+    fun pollOutbox(prefs: PrefsStore, waitSec: Int = 15): List<OutboxItem>? {
+        if (!prefs.isPaired) return null
         return try {
             val conn = (URL("${baseUrl(prefs.serverHost, prefs.serverPort)}/api/outbox?wait=$waitSec")
                 .openConnection() as HttpURLConnection).apply {
@@ -234,7 +234,7 @@ object LanClient {
                 readTimeout = (waitSec + 8) * 1000
                 setRequestProperty("X-SnapLink-Token", prefs.token)
             }
-            if (conn.responseCode !in 200..299) return emptyList()
+            if (conn.responseCode !in 200..299) return null
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val arr = JSONObject(text).optJSONArray("items") ?: return emptyList()
             buildList {
@@ -250,7 +250,7 @@ object LanClient {
                 }
             }
         } catch (_: Exception) {
-            emptyList()
+            null
         }
     }
 

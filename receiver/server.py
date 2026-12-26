@@ -19,7 +19,7 @@ from PIL import Image
 from config import ConfigStore
 
 DISCOVERY_REQUEST = b"SNAPLINK_DISCOVER_V1"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.1.1"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_FORMAT_EXT = {
     "PNG": ".png",

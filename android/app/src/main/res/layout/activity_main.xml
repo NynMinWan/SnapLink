@@ -311,10 +311,20 @@
                 android:background="#22314A" />
 
             <TextView
-                android:id="@+id/txtLastSent"
+                android:id="@+id/txtServiceState"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
+                android:text="● Dịch vụ chạy nền: đang tắt"
+                android:textColor="#FBBF24"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txtLastSent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
                 android:text="Lần gửi gần nhất: chưa có"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />

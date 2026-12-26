@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtStatusDetail: TextView
     private lateinit var txtVersionBadge: TextView
     private lateinit var txtHeaderStatePill: TextView
+    private lateinit var txtServiceState: TextView
     private lateinit var txtLastSent: TextView
     private lateinit var txtUpdateStatus: TextView
     private lateinit var edtServerAddress: EditText
@@ -57,6 +58,7 @@ class MainActivity : AppCompatActivity() {
             val mediaGranted = hasMediaPermission()
             if (mediaGranted && prefs.autoSyncEnabled && prefs.isPaired) {
                 ScreenshotSyncService.start(this)
+                ensureSyncServiceIfEnabled()
             } else if (!mediaGranted) {
                 suppressSwitchCallback = true
                 switchAutoSync.isChecked = false
@@ -130,6 +132,7 @@ class MainActivity : AppCompatActivity() {
         suppressSwitchCallback = true
         switchAutoSync.isChecked = prefs.autoSyncEnabled
         suppressSwitchCallback = false
+        ensureSyncServiceIfEnabled()
         val pending = UpdateManager.getPendingApkFile(prefs)
         if (pending != null) {
             pendingApkFile = pending
@@ -139,12 +142,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun ensureSyncServiceIfEnabled() {
+        if (prefs.autoSyncEnabled && prefs.isPaired) {
+            if (hasMediaPermission()) {
+                val started = ScreenshotSyncService.start(this)
+                if (started) {
+                    txtServiceState.text = "● Dịch vụ chạy nền: ĐANG CHẠY (2 chiều)"
+                    txtServiceState.setTextColor(android.graphics.Color.parseColor("#4ADE80"))
+                } else {
+                    txtServiceState.text = "● Không bật được dịch vụ nền (kiểm tra pin/quyền)"
+                    txtServiceState.setTextColor(android.graphics.Color.parseColor("#F87171"))
+                }
+            } else {
+                txtServiceState.text = "● Thiếu quyền đọc ảnh — hãy gạt lại công tắc để cấp"
+                txtServiceState.setTextColor(android.graphics.Color.parseColor("#FBBF24"))
+            }
+        } else {
+            txtServiceState.text = "● Dịch vụ chạy nền: đang tắt"
+            txtServiceState.setTextColor(android.graphics.Color.parseColor("#94A3B8"))
+        }
+    }
+
     private fun bindViews() {
         statusDot = findViewById(R.id.statusDot)
         txtStatusTitle = findViewById(R.id.txtStatusTitle)
         txtStatusDetail = findViewById(R.id.txtStatusDetail)
         txtVersionBadge = findViewById(R.id.txtVersionBadge)
         txtHeaderStatePill = findViewById(R.id.txtHeaderStatePill)
+        txtServiceState = findViewById(R.id.txtServiceState)
         txtLastSent = findViewById(R.id.txtLastSent)
         txtUpdateStatus = findViewById(R.id.txtUpdateStatus)
         edtServerAddress = findViewById(R.id.edtServerAddress)
@@ -301,13 +326,15 @@ class MainActivity : AppCompatActivity() {
                 prefs.lastSentTimestampSec = System.currentTimeMillis() / 1000L
                 if (hasMediaPermission() && hasNotificationPermission()) {
                     ScreenshotSyncService.start(this)
-                    Toast.makeText(this, "Đã bật tự bắn ảnh chụp màn hình", Toast.LENGTH_SHORT).show()
+                    ensureSyncServiceIfEnabled()
+                    Toast.makeText(this, "Đã bật tự đồng bộ 2 chiều", Toast.LENGTH_SHORT).show()
                 } else {
                     requestRuntimePermissions()
                 }
             } else {
                 prefs.autoSyncEnabled = false
                 ScreenshotSyncService.stop(this)
+                ensureSyncServiceIfEnabled()
                 Toast.makeText(this, "Đã tắt tự động gửi", Toast.LENGTH_SHORT).show()
             }
         }

@@ -58,6 +58,7 @@ class ScreenshotSyncService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         prefs = PrefsStore(this)
         ensureNotificationChannel()
     }
@@ -95,6 +96,7 @@ class ScreenshotSyncService : Service() {
         startOutboxLoop()
         mainHandler.removeCallbacks(updateCheckRunnable)
         mainHandler.postDelayed(updateCheckRunnable, 15_000L)
+        isRunning = true
         return START_STICKY
     }
 
@@ -268,12 +270,19 @@ class ScreenshotSyncService : Service() {
                     continue
                 }
                 val items = LanClient.pollOutbox(prefs, waitSec = 15)
-                if (items.isEmpty()) {
-                    try {
-                        Thread.sleep(300L)
-                    } catch (_: InterruptedException) {
-                        break
+                if (items == null) {
+                    // Network error or laptop IP changed — try silent reconnect then back off briefly
+                    val rec = LanClient.tryReconnectSavedLaptop(applicationContext, prefs)
+                    if (!rec.ok) {
+                        try {
+                            Thread.sleep(3000L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
                     }
+                    continue
+                }
+                if (items.isEmpty()) {
                     continue
                 }
                 for (item in items) {
@@ -436,6 +445,7 @@ class ScreenshotSyncService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         outboxRunning.set(false)
         outboxThread?.interrupt()
         observer?.let {
@@ -468,12 +478,21 @@ class ScreenshotSyncService : Service() {
         private const val ACTION_STOP = "com.snaplink.app.STOP_SYNC"
         private const val UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000L
 
-        fun start(context: Context) {
-            val intent = Intent(context, ScreenshotSyncService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        fun start(context: Context): Boolean {
+            return try {
+                val intent = Intent(context, ScreenshotSyncService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                true
+            } catch (_: Exception) {
+                false
             }
         }
 
