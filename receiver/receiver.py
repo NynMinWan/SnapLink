@@ -13,14 +13,20 @@ from tkinter import messagebox
 from typing import Any
 
 import pystray
-from PIL import ImageTk
+from PIL import Image, ImageTk
 from werkzeug.serving import make_server
 
 from autostart import is_autostart_enabled, set_autostart
 from clipboard_win import copy_image_to_clipboard
 from config import ConfigStore, DEFAULT_RELEASES_DIR
-from icon_gen import create_circular_avatar, create_tray_image, save_ico
-from server import UdpDiscoveryServer, create_app, detect_local_ips, read_latest_release
+from icon_gen import (
+    create_circular_avatar,
+    create_halo_ring_image,
+    create_pill_image,
+    create_tray_image,
+    save_ico,
+)
+from server import SERVER_VERSION, UdpDiscoveryServer, create_app, detect_local_ips, read_latest_release
 
 RECEIVER_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = RECEIVER_DIR / "config.json"
@@ -219,12 +225,12 @@ class SnapLinkTrayApp:
             container = tk.Frame(root, bg=bg, padx=20, pady=18)
             container.pack(fill="both", expand=True)
 
-            # Header with animated rotating pastel halo around laptop avatar
+            # Header matching Android SnapLink identically (blended SweepGradient halo + pill stack)
             header = tk.Frame(container, bg=bg)
             header.pack(fill="x", pady=(0, 14))
 
             halo_size = 64
-            avatar_size = 48
+            avatar_size = 46
             halo_canvas = tk.Canvas(
                 header,
                 width=halo_size,
@@ -236,81 +242,77 @@ class SnapLinkTrayApp:
             )
             halo_canvas.pack(side="left")
 
+            base_ring = create_halo_ring_image(halo_size, bg_rgb=(11, 18, 32))
+            ring_frames = [
+                ImageTk.PhotoImage(base_ring.rotate(-i * 3, resample=Image.Resampling.BICUBIC))
+                for i in range(120)
+            ]
             avatar_img = ImageTk.PhotoImage(create_circular_avatar(avatar_size))
+            root._ring_frames = ring_frames  # type: ignore[attr-defined]
             root._avatar_ref = avatar_img  # type: ignore[attr-defined]
 
-            halo_colors = ["#7dd3fc", "#c4b5fd", "#f9a8d4", "#fef3c7", "#38bdf8"]
-            arc_ids = []
-            extent = 360 / len(halo_colors)
-            for idx, col in enumerate(halo_colors):
-                aid = halo_canvas.create_arc(
-                    4, 4, halo_size - 4, halo_size - 4,
-                    start=idx * extent,
-                    extent=extent + 6,
-                    style="arc",
-                    outline=col,
-                    width=3,
-                )
-                arc_ids.append(aid)
-
+            ring_item = halo_canvas.create_image(halo_size // 2, halo_size // 2, image=ring_frames[0])
             halo_canvas.create_oval(
-                7, 7, halo_size - 7, halo_size - 7,
+                8, 8, halo_size - 8, halo_size - 8,
                 fill=bg,
                 outline=bg,
                 width=2,
             )
             halo_canvas.create_image(halo_size // 2, halo_size // 2, image=avatar_img)
 
-            anim_state = {"angle": 0.0, "alive": True, "speed": 2.4}
+            anim_state = {"idx": 0.0, "alive": True, "speed": 0.65}
 
             def _boost_halo(_evt=None):
-                anim_state["speed"] = 14.0
+                anim_state["speed"] = 4.5
 
             halo_canvas.bind("<Button-1>", _boost_halo)
 
             def _animate_halo():
                 if not anim_state["alive"]:
                     return
-                anim_state["angle"] = (anim_state["angle"] + anim_state["speed"]) % 360.0
-                if anim_state["speed"] > 2.4:
-                    anim_state["speed"] = max(2.4, anim_state["speed"] * 0.9)
-                for idx, aid in enumerate(arc_ids):
-                    halo_canvas.itemconfig(aid, start=(anim_state["angle"] + idx * extent) % 360.0)
-                root.after(35, _animate_halo)
+                anim_state["idx"] = (anim_state["idx"] + anim_state["speed"]) % len(ring_frames)
+                if anim_state["speed"] > 0.65:
+                    anim_state["speed"] = max(0.65, anim_state["speed"] * 0.92)
+                halo_canvas.itemconfig(ring_item, image=ring_frames[int(anim_state["idx"])])
+                root.after(28, _animate_halo)
 
             def _on_destroy(_evt=None):
                 if _evt is None or _evt.widget is root:
                     anim_state["alive"] = False
 
             root.bind("<Destroy>", _on_destroy)
-            root.after(35, _animate_halo)
+            root.after(28, _animate_halo)
 
             title_col = tk.Frame(header, bg=bg)
             title_col.pack(side="left", padx=(12, 0), fill="x", expand=True)
             tk.Label(
                 title_col,
-                text="SnapLink Receiver",
-                font=("Segoe UI", 16, "bold"),
+                text="SnapLink",
+                font=("Segoe UI", 18, "bold"),
                 bg=bg,
                 fg=fg,
             ).pack(anchor="w")
             tk.Label(
                 title_col,
-                text="Đang lắng nghe ảnh chụp màn hình qua Wi-Fi",
+                text="Laptop · Chụp màn hình → Ctrl+V",
                 font=("Segoe UI", 9),
                 bg=bg,
                 fg=muted,
             ).pack(anchor="w")
 
-            tk.Label(
-                header,
-                text="● Đang chạy",
-                font=("Segoe UI", 9, "bold"),
-                bg="#0f2922",
-                fg="#4ade80",
-                padx=10,
-                pady=4,
-            ).pack(side="right")
+            pills_col = tk.Frame(header, bg=bg)
+            pills_col.pack(side="right", anchor="center")
+
+            state_pill_img = ImageTk.PhotoImage(
+                create_pill_image("● Đang chạy", "#0F2922", "#1B5E4A", "#4ADE80", font_size=9, pad_x=9, pad_y=3)
+            )
+            ver_pill_img = ImageTk.PhotoImage(
+                create_pill_image(f"v{SERVER_VERSION}", "#10253B", "#1D4E78", "#7DD3FC", font_size=9, pad_x=9, pad_y=3)
+            )
+            root._state_pill_ref = state_pill_img  # type: ignore[attr-defined]
+            root._ver_pill_ref = ver_pill_img  # type: ignore[attr-defined]
+            tk.Label(pills_col, image=state_pill_img, bg=bg, bd=0).pack(anchor="e")
+            tk.Label(pills_col, image=ver_pill_img, bg=bg, bd=0).pack(anchor="e", pady=(4, 0))
 
             def make_card(pady=(0, 10)):
                 frame = tk.Frame(
@@ -478,7 +480,7 @@ class SnapLinkTrayApp:
                     last = self.last_received
                 if cnt > refresh._last_cnt:  # type: ignore[attr-defined]
                     refresh._last_cnt = cnt  # type: ignore[attr-defined]
-                    anim_state["speed"] = 18.0
+                    anim_state["speed"] = 5.0
                 stats_var.set(f"Ảnh đã nhận phiên này: {cnt}  •  Gần nhất: {last}")
                 devs = self.config.devices
                 devices_var.set(

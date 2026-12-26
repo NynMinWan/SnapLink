@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtStatusTitle: TextView
     private lateinit var txtStatusDetail: TextView
     private lateinit var txtVersionBadge: TextView
+    private lateinit var txtHeaderStatePill: TextView
     private lateinit var txtLastSent: TextView
     private lateinit var txtUpdateStatus: TextView
     private lateinit var edtServerAddress: EditText
@@ -140,6 +141,7 @@ class MainActivity : AppCompatActivity() {
         txtStatusTitle = findViewById(R.id.txtStatusTitle)
         txtStatusDetail = findViewById(R.id.txtStatusDetail)
         txtVersionBadge = findViewById(R.id.txtVersionBadge)
+        txtHeaderStatePill = findViewById(R.id.txtHeaderStatePill)
         txtLastSent = findViewById(R.id.txtLastSent)
         txtUpdateStatus = findViewById(R.id.txtUpdateStatus)
         edtServerAddress = findViewById(R.id.edtServerAddress)
@@ -184,6 +186,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setConnectedPill(connected: Boolean) {
+        if (connected) {
+            txtHeaderStatePill.text = "● Đã kết nối"
+            txtHeaderStatePill.setTextColor(android.graphics.Color.parseColor("#4ADE80"))
+            txtHeaderStatePill.setBackgroundResource(R.drawable.bg_pill_status_on)
+            statusDot.setBackgroundResource(R.drawable.bg_status_dot_on)
+        } else {
+            txtHeaderStatePill.text = "● Chưa ghép"
+            txtHeaderStatePill.setTextColor(android.graphics.Color.parseColor("#FBBF24"))
+            txtHeaderStatePill.setBackgroundResource(R.drawable.bg_pill_status_off)
+            statusDot.setBackgroundResource(R.drawable.bg_status_dot_off)
+        }
+    }
+
     private fun renderInitialState() {
         txtVersionBadge.text = "v${BuildConfig.VERSION_NAME}"
         txtUpdateStatus.text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}"
@@ -193,12 +209,12 @@ class MainActivity : AppCompatActivity() {
         if (prefs.isPaired) {
             txtStatusTitle.text = "Đã kết nối: ${prefs.serverName.ifBlank { prefs.serverHost }}"
             txtStatusDetail.text = "Địa chỉ: http://${prefs.serverAddressLabel()}"
-            statusDot.setBackgroundResource(R.drawable.bg_status_dot_on)
+            setConnectedPill(true)
             setPairingExpanded(false)
         } else {
             txtStatusTitle.text = "Chưa ghép đôi laptop"
             txtStatusDetail.text = "Mở SnapLink trên laptop cùng Wi-Fi rồi bấm Tìm laptop."
-            statusDot.setBackgroundResource(R.drawable.bg_status_dot_off)
+            setConnectedPill(false)
             setPairingExpanded(true)
         }
 
@@ -308,7 +324,7 @@ class MainActivity : AppCompatActivity() {
                     prefs.serverName = res.serverName
                     prefs.token = res.token
                     edtPairCode.setText("")
-                    statusDot.setBackgroundResource(R.drawable.bg_status_dot_on)
+                    setConnectedPill(true)
                     txtStatusTitle.text = "Đã kết nối: ${res.serverName}"
                     txtStatusDetail.text = "http://$host:$port — sẵn sàng Ctrl+V!"
                     setPairingExpanded(false)
@@ -329,12 +345,12 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (ping.ok) {
                     prefs.serverName = ping.serverName
-                    statusDot.setBackgroundResource(R.drawable.bg_status_dot_on)
+                    setConnectedPill(true)
                     txtStatusTitle.text = "Đang kết nối: ${ping.serverName}"
                     txtStatusDetail.text = "http://${prefs.serverAddressLabel()} — sẵn sàng Ctrl+V"
                     if (!silent) Toast.makeText(this, "Kết nối tốt!", Toast.LENGTH_SHORT).show()
                 } else {
-                    statusDot.setBackgroundResource(R.drawable.bg_status_dot_off)
+                    setConnectedPill(false)
                     txtStatusDetail.text = ping.error
                     if (!silent) Toast.makeText(this, ping.error, Toast.LENGTH_SHORT).show()
                 }
