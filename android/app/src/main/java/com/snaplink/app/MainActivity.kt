@@ -17,6 +17,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -39,6 +43,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var edtPairCode: EditText
     private lateinit var switchAutoSync: SwitchCompat
     private lateinit var btnInstallUpdate: Button
+    private lateinit var cardPairing: View
+    private lateinit var btnTogglePair: TextView
 
     private var pendingApkFile: File? = null
     private var suppressSwitchCallback = false
@@ -73,7 +79,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
+        applySystemBarInsets()
         prefs = PrefsStore(this)
 
         bindViews()
@@ -84,6 +92,31 @@ class MainActivity : AppCompatActivity() {
             checkConnectionAndUpdates(silent = true)
         } else {
             checkUpdates(silent = true)
+        }
+    }
+
+    private fun applySystemBarInsets() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+
+        val content = findViewById<View>(R.id.rootContent)
+        val baseH = (18 * resources.displayMetrics.density).toInt()
+        val baseTop = (14 * resources.displayMetrics.density).toInt()
+        val baseBottom = (24 * resources.displayMetrics.density).toInt()
+
+        ViewCompat.setOnApplyWindowInsetsListener(content) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(
+                baseH + bars.left,
+                baseTop + bars.top,
+                baseH + bars.right,
+                baseBottom + maxOf(bars.bottom, ime.bottom)
+            )
+            insets
         }
     }
 
@@ -110,6 +143,18 @@ class MainActivity : AppCompatActivity() {
         edtPairCode = findViewById(R.id.edtPairCode)
         switchAutoSync = findViewById(R.id.switchAutoSync)
         btnInstallUpdate = findViewById(R.id.btnInstallUpdate)
+        cardPairing = findViewById(R.id.cardPairing)
+        btnTogglePair = findViewById(R.id.btnTogglePair)
+    }
+
+    private fun setPairingExpanded(expanded: Boolean) {
+        cardPairing.visibility = if (expanded) View.VISIBLE else View.GONE
+        if (prefs.isPaired) {
+            btnTogglePair.visibility = View.VISIBLE
+            btnTogglePair.text = if (expanded) "Thu gọn" else "Đổi laptop"
+        } else {
+            btnTogglePair.visibility = View.GONE
+        }
     }
 
     private fun renderInitialState() {
@@ -119,13 +164,15 @@ class MainActivity : AppCompatActivity() {
         txtLastSent.text = "Lần gửi gần nhất: ${prefs.lastSentSummary}"
 
         if (prefs.isPaired) {
-            txtStatusTitle.text = "Đã ghép: ${prefs.serverName.ifBlank { prefs.serverHost }}"
-            txtStatusDetail.text = "http://${prefs.serverAddressLabel()}"
+            txtStatusTitle.text = "Đã kết nối: ${prefs.serverName.ifBlank { prefs.serverHost }}"
+            txtStatusDetail.text = "Địa chỉ: http://${prefs.serverAddressLabel()}"
             statusDot.setBackgroundResource(R.drawable.bg_status_dot_on)
+            setPairingExpanded(false)
         } else {
             txtStatusTitle.text = "Chưa ghép đôi laptop"
             txtStatusDetail.text = "Mở SnapLink trên laptop cùng Wi-Fi rồi bấm Tìm laptop."
             statusDot.setBackgroundResource(R.drawable.bg_status_dot_off)
+            setPairingExpanded(true)
         }
 
         suppressSwitchCallback = true
@@ -137,6 +184,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnDiscover).setOnClickListener { runDiscovery() }
         findViewById<Button>(R.id.btnPing).setOnClickListener { checkConnectionAndUpdates(silent = false) }
         findViewById<Button>(R.id.btnPair).setOnClickListener { runPairing() }
+        btnTogglePair.setOnClickListener {
+            setPairingExpanded(cardPairing.visibility != View.VISIBLE)
+        }
         findViewById<Button>(R.id.btnPickImages).setOnClickListener {
             pickImagesLauncher.launch("image/*")
         }
@@ -192,8 +242,14 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (found != null) {
                     edtServerAddress.setText("${found.host}:${found.port}")
-                    txtStatusDetail.text =
-                        "Tìm thấy ${found.name} (${found.host}:${found.port}) — nhập mã 6 số rồi bấm Ghép đôi."
+                    if (!prefs.isPaired || found.host != prefs.serverHost || found.port != prefs.serverPort) {
+                        setPairingExpanded(true)
+                        txtStatusDetail.text =
+                            "Tìm thấy ${found.name} (${found.host}:${found.port}) — nhập mã 6 số rồi bấm Ghép đôi."
+                    } else {
+                        txtStatusDetail.text =
+                            "Laptop đang online tại http://${found.host}:${found.port}"
+                    }
                     Toast.makeText(this, "Đã tìm thấy ${found.name}!", Toast.LENGTH_SHORT).show()
                 } else {
                     txtStatusDetail.text =
@@ -227,7 +283,8 @@ class MainActivity : AppCompatActivity() {
                     edtPairCode.setText("")
                     statusDot.setBackgroundResource(R.drawable.bg_status_dot_on)
                     txtStatusTitle.text = "Đã kết nối: ${res.serverName}"
-                    txtStatusDetail.text = "http://$host:$port — sẵn sàng gửi ảnh!"
+                    txtStatusDetail.text = "http://$host:$port — sẵn sàng Ctrl+V!"
+                    setPairingExpanded(false)
                     Toast.makeText(this, "Ghép đôi thành công!", Toast.LENGTH_SHORT).show()
                     checkUpdates(silent = true)
                 } else {

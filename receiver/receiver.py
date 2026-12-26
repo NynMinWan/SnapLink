@@ -13,6 +13,7 @@ from tkinter import messagebox
 from typing import Any
 
 import pystray
+from PIL import ImageTk
 from werkzeug.serving import make_server
 
 from autostart import is_autostart_enabled, set_autostart
@@ -150,53 +151,147 @@ class SnapLinkTrayApp:
         t = threading.Thread(target=self._run_status_tk, daemon=True, name="SnapLinkStatusUI")
         t.start()
 
+    def _apply_dark_titlebar(self, root: tk.Tk) -> None:
+        try:
+            root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+            if not hwnd:
+                hwnd = root.winfo_id()
+            val = ctypes.c_int(1)
+            for attr in (20, 19):  # Windows 11/10 DWMWA_USE_IMMERSIVE_DARK_MODE
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
+                )
+        except Exception:
+            pass
+
     def _run_status_tk(self) -> None:
         try:
             root = tk.Tk()
             root.title("SnapLink Receiver")
-            root.geometry("460x470")
+            root.configure(bg="#0b1220")
             root.resizable(False, False)
-            root.configure(bg="#0f172a")
 
+            icon_photo = ImageTk.PhotoImage(create_tray_image(64))
+            root.iconphoto(True, icon_photo)
+            root._icon_ref = icon_photo  # type: ignore[attr-defined]
+            header_logo = ImageTk.PhotoImage(create_tray_image(42))
+            root._logo_ref = header_logo  # type: ignore[attr-defined]
+
+            bg = "#0b1220"
             fg = "#f8fafc"
             muted = "#94a3b8"
-            card = "#1e293b"
+            card = "#162033"
+            border = "#26354d"
             accent = "#38bdf8"
 
+            container = tk.Frame(root, bg=bg, padx=20, pady=18)
+            container.pack(fill="both", expand=True)
+
+            # Header
+            header = tk.Frame(container, bg=bg)
+            header.pack(fill="x", pady=(0, 14))
+            tk.Label(header, image=header_logo, bg=bg).pack(side="left")
+
+            title_col = tk.Frame(header, bg=bg)
+            title_col.pack(side="left", padx=(12, 0), fill="x", expand=True)
             tk.Label(
-                root,
+                title_col,
                 text="SnapLink Receiver",
                 font=("Segoe UI", 16, "bold"),
-                bg="#0f172a",
+                bg=bg,
                 fg=fg,
-            ).pack(anchor="w", padx=20, pady=(16, 2))
+            ).pack(anchor="w")
             tk.Label(
-                root,
-                text="Đang lắng nghe ảnh chụp màn hình từ điện thoại qua Wi-Fi",
+                title_col,
+                text="Đang lắng nghe ảnh chụp màn hình qua Wi-Fi",
                 font=("Segoe UI", 9),
-                bg="#0f172a",
+                bg=bg,
                 fg=muted,
-            ).pack(anchor="w", padx=20, pady=(0, 12))
+            ).pack(anchor="w")
+
+            tk.Label(
+                header,
+                text="● Đang chạy",
+                font=("Segoe UI", 9, "bold"),
+                bg="#0f2922",
+                fg="#4ade80",
+                padx=10,
+                pady=4,
+            ).pack(side="right")
+
+            def make_card(pady=(0, 10)):
+                frame = tk.Frame(
+                    container,
+                    bg=card,
+                    padx=16,
+                    pady=12,
+                    highlightthickness=1,
+                    highlightbackground=border,
+                )
+                frame.pack(fill="x", pady=pady)
+                return frame
 
             # Address + Pair Code Card
-            info_card = tk.Frame(root, bg=card, padx=16, pady=12)
-            info_card.pack(fill="x", padx=20, pady=6)
-
+            info_card = make_card()
             ips = detect_local_ips() or ["127.0.0.1"]
             ip_text = "\n".join(f"http://{ip}:{self.config.port}" for ip in ips)
-            tk.Label(info_card, text="Địa chỉ laptop:", font=("Segoe UI", 9), bg=card, fg=muted).pack(
-                anchor="w"
+
+            addr_row = tk.Frame(info_card, bg=card)
+            addr_row.pack(fill="x")
+            tk.Label(addr_row, text="Địa chỉ laptop", font=("Segoe UI", 9), bg=card, fg=muted).pack(
+                side="left"
             )
+
+            def copy_ip():
+                primary = f"{ips[0]}:{self.config.port}"
+                root.clipboard_clear()
+                root.clipboard_append(primary)
+                btn_copy.config(text="Đã copy ✓")
+                root.after(1500, lambda: btn_copy.config(text="Copy IP:Port"))
+
+            btn_copy = tk.Button(
+                addr_row,
+                text="Copy IP:Port",
+                command=copy_ip,
+                font=("Segoe UI", 8, "bold"),
+                bg="#0284c7",
+                fg="white",
+                activebackground="#0369a1",
+                activeforeground="white",
+                relief="flat",
+                cursor="hand2",
+                padx=10,
+                pady=3,
+            )
+            btn_copy.pack(side="right")
+
             tk.Label(
-                info_card, text=ip_text, font=("Consolas", 11, "bold"), bg=card, fg=accent, justify="left"
-            ).pack(anchor="w", pady=(2, 8))
+                info_card,
+                text=ip_text,
+                font=("Consolas", 11, "bold"),
+                bg=card,
+                fg=accent,
+                justify="left",
+            ).pack(anchor="w", pady=(3, 10))
+
+            tk.Frame(info_card, bg=border, height=1).pack(fill="x", pady=(0, 10))
 
             code_row = tk.Frame(info_card, bg=card)
             code_row.pack(fill="x")
-            tk.Label(code_row, text="Mã ghép đôi 6 số:", font=("Segoe UI", 9), bg=card, fg=muted).pack(
-                side="left"
+            code_left = tk.Frame(code_row, bg=card)
+            code_left.pack(side="left")
+            tk.Label(code_left, text="Mã ghép đôi 6 số", font=("Segoe UI", 9), bg=card, fg=muted).pack(
+                anchor="w"
             )
             code_var = tk.StringVar(value=self.config.pair_code)
+            tk.Label(
+                code_left,
+                textvariable=code_var,
+                font=("Consolas", 22, "bold"),
+                bg=card,
+                fg="#fbbf24",
+            ).pack(anchor="w")
 
             def regen():
                 new_code = self.config.regenerate_pair_code()
@@ -206,46 +301,26 @@ class SnapLinkTrayApp:
                 code_row,
                 text="Đổi mã",
                 command=regen,
-                font=("Segoe UI", 8),
-                bg="#334155",
-                fg=fg,
-                relief="flat",
-                padx=8,
-                pady=2,
-            ).pack(side="right")
-
-            tk.Label(
-                info_card,
-                textvariable=code_var,
-                font=("Consolas", 22, "bold"),
-                bg=card,
-                fg="#fbbf24",
-            ).pack(anchor="w", pady=(2, 4))
-
-            # Copy primary IP button
-            def copy_ip():
-                primary = f"{ips[0]}:{self.config.port}"
-                root.clipboard_clear()
-                root.clipboard_append(primary)
-                btn_copy.config(text="Đã copy địa chỉ!")
-                root.after(1500, lambda: btn_copy.config(text="Copy IP:Port"))
-
-            btn_copy = tk.Button(
-                info_card,
-                text="Copy IP:Port",
-                command=copy_ip,
                 font=("Segoe UI", 9),
-                bg="#0284c7",
-                fg="white",
+                bg="#22314a",
+                fg=fg,
+                activebackground="#334155",
+                activeforeground=fg,
                 relief="flat",
-                padx=10,
-                pady=4,
-            )
-            btn_copy.pack(anchor="w", pady=(4, 0))
+                cursor="hand2",
+                padx=12,
+                pady=5,
+            ).pack(side="right", anchor="center")
 
             # Toggles Card
-            toggle_card = tk.Frame(root, bg=card, padx=16, pady=10)
-            toggle_card.pack(fill="x", padx=20, pady=6)
+            toggle_card = make_card()
+            tk.Label(
+                toggle_card,
+                text="Tùy chọn tự động",
+                font=("Segoe UI", 9, "bold"),
+                bg=card,
+                fg=muted,
+            ).pack(anchor="w", pady=(0, 6))
 
             auto_copy_var = tk.BooleanVar(value=self.config.auto_copy)
             auto_save_var = tk.BooleanVar(value=self.config.auto_save)
@@ -285,32 +360,31 @@ class SnapLinkTrayApp:
                     selectcolor="#0f172a",
                     activebackground=card,
                     activeforeground=fg,
+                    cursor="hand2",
                     font=("Segoe UI", 9),
                 ).pack(anchor="w", pady=2)
 
             # Status Card
-            status_card = tk.Frame(root, bg=card, padx=16, pady=10)
-            status_card.pack(fill="x", padx=20, pady=6)
-
+            status_card = make_card()
             stats_var = tk.StringVar()
-            apk_var = tk.StringVar()
             devices_var = tk.StringVar()
+            apk_var = tk.StringVar()
 
-            tk.Label(status_card, textvariable=stats_var, font=("Segoe UI", 9), bg=card, fg=fg, justify="left").pack(
+            tk.Label(status_card, textvariable=stats_var, font=("Segoe UI", 9, "bold"), bg=card, fg=fg, justify="left").pack(
                 anchor="w"
             )
             tk.Label(status_card, textvariable=devices_var, font=("Segoe UI", 9), bg=card, fg=muted, justify="left").pack(
-                anchor="w", pady=(2, 0)
+                anchor="w", pady=(3, 0)
             )
             tk.Label(status_card, textvariable=apk_var, font=("Segoe UI", 9), bg=card, fg="#34d399", justify="left").pack(
-                anchor="w", pady=(2, 0)
+                anchor="w", pady=(3, 0)
             )
 
             def refresh():
                 with self._state_lock:
                     cnt = self.received_count
                     last = self.last_received
-                stats_var.set(f"Ảnh đã nhận phiên này: {cnt}  |  Gần nhất: {last}")
+                stats_var.set(f"Ảnh đã nhận phiên này: {cnt}  •  Gần nhất: {last}")
                 devs = self.config.devices
                 devices_var.set(
                     f"Thiết bị đã ghép: {len(devs)}"
@@ -326,18 +400,21 @@ class SnapLinkTrayApp:
             refresh()
 
             # Actions Row
-            btn_row = tk.Frame(root, bg="#0f172a")
-            btn_row.pack(fill="x", padx=20, pady=12)
+            btn_row = tk.Frame(container, bg=bg)
+            btn_row.pack(fill="x", pady=(6, 0))
 
             tk.Button(
                 btn_row,
                 text="Mở thư mục ảnh",
                 command=lambda: open_folder(self.config.save_dir),
-                bg="#334155",
+                bg="#22314a",
                 fg=fg,
+                activebackground="#334155",
+                activeforeground=fg,
                 relief="flat",
+                cursor="hand2",
                 padx=12,
-                pady=6,
+                pady=7,
                 font=("Segoe UI", 9),
             ).pack(side="left")
 
@@ -351,9 +428,12 @@ class SnapLinkTrayApp:
                 command=revoke_devices,
                 bg="#7f1d1d",
                 fg=fg,
+                activebackground="#991b1b",
+                activeforeground=fg,
                 relief="flat",
-                padx=10,
-                pady=6,
+                cursor="hand2",
+                padx=11,
+                pady=7,
                 font=("Segoe UI", 9),
             ).pack(side="left", padx=8)
 
@@ -363,11 +443,25 @@ class SnapLinkTrayApp:
                 command=root.destroy,
                 bg="#0284c7",
                 fg="white",
+                activebackground="#0369a1",
+                activeforeground="white",
                 relief="flat",
-                padx=12,
-                pady=6,
-                font=("Segoe UI", 9),
+                cursor="hand2",
+                padx=14,
+                pady=7,
+                font=("Segoe UI", 9, "bold"),
             ).pack(side="right")
+
+            # Auto-fit window size to content so nothing gets clipped at any DPI
+            root.update_idletasks()
+            req_w = max(500, root.winfo_reqwidth())
+            req_h = root.winfo_reqheight()
+            screen_w = root.winfo_screenwidth()
+            screen_h = root.winfo_screenheight()
+            pos_x = max(0, (screen_w - req_w) // 2)
+            pos_y = max(0, (screen_h - req_h) // 2 - 20)
+            root.geometry(f"{req_w}x{req_h}+{pos_x}+{pos_y}")
+            self._apply_dark_titlebar(root)
 
             root.mainloop()
         except Exception as exc:
