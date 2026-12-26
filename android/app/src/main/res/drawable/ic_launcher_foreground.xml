@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Screenshot corners -->
+    <path
+        android:pathData="M30,44 V34 H40 M68,34 H78 V44 M30,64 V74 H40 M68,74 H78 V64"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Transfer arrow -->
+    <path
+        android:pathData="M43,65 L65,43 M51,43 H65 V57"
+        android:strokeColor="#7DE8FF"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

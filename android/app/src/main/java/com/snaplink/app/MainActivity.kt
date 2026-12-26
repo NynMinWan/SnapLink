@@ -1,0 +1,374 @@
+package com.snaplink.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
+import androidx.core.content.ContextCompat
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var prefs: PrefsStore
+    private val executor = Executors.newSingleThreadExecutor()
+
+    private lateinit var statusDot: View
+    private lateinit var txtStatusTitle: TextView
+    private lateinit var txtStatusDetail: TextView
+    private lateinit var txtVersionBadge: TextView
+    private lateinit var txtLastSent: TextView
+    private lateinit var txtUpdateStatus: TextView
+    private lateinit var edtServerAddress: EditText
+    private lateinit var edtPairCode: EditText
+    private lateinit var switchAutoSync: SwitchCompat
+    private lateinit var btnInstallUpdate: Button
+
+    private var pendingApkFile: File? = null
+    private var suppressSwitchCallback = false
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            val mediaGranted = hasMediaPermission()
+            if (mediaGranted && prefs.autoSyncEnabled && prefs.isPaired) {
+                ScreenshotSyncService.start(this)
+            } else if (!mediaGranted) {
+                suppressSwitchCallback = true
+                switchAutoSync.isChecked = false
+                suppressSwitchCallback = false
+                prefs.autoSyncEnabled = false
+                Toast.makeText(
+                    this,
+                    "Cần cấp quyền đọc ảnh để tự bắn ảnh chụp màn hình",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+    private val pickImagesLauncher =
+        registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+            if (uris.isEmpty()) return@registerForActivityResult
+            if (!prefs.isPaired) {
+                Toast.makeText(this, "Hãy ghép đôi với laptop trước", Toast.LENGTH_SHORT).show()
+                return@registerForActivityResult
+            }
+            sendManualImages(uris)
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        prefs = PrefsStore(this)
+
+        bindViews()
+        renderInitialState()
+        wireActions()
+
+        if (prefs.isPaired) {
+            checkConnectionAndUpdates(silent = true)
+        } else {
+            checkUpdates(silent = true)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        txtLastSent.text = "Lần gửi gần nhất: ${prefs.lastSentSummary}"
+        val pending = UpdateManager.getPendingApkFile(prefs)
+        if (pending != null) {
+            pendingApkFile = pending
+            txtUpdateStatus.text =
+                "Đã tải xong v${prefs.downloadedUpdateName} — bấm Cài bản mới!"
+            btnInstallUpdate.visibility = View.VISIBLE
+        }
+    }
+
+    private fun bindViews() {
+        statusDot = findViewById(R.id.statusDot)
+        txtStatusTitle = findViewById(R.id.txtStatusTitle)
+        txtStatusDetail = findViewById(R.id.txtStatusDetail)
+        txtVersionBadge = findViewById(R.id.txtVersionBadge)
+        txtLastSent = findViewById(R.id.txtLastSent)
+        txtUpdateStatus = findViewById(R.id.txtUpdateStatus)
+        edtServerAddress = findViewById(R.id.edtServerAddress)
+        edtPairCode = findViewById(R.id.edtPairCode)
+        switchAutoSync = findViewById(R.id.switchAutoSync)
+        btnInstallUpdate = findViewById(R.id.btnInstallUpdate)
+    }
+
+    private fun renderInitialState() {
+        txtVersionBadge.text = "v${BuildConfig.VERSION_NAME}"
+        txtUpdateStatus.text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}"
+        edtServerAddress.setText(prefs.serverAddressLabel())
+        txtLastSent.text = "Lần gửi gần nhất: ${prefs.lastSentSummary}"
+
+        if (prefs.isPaired) {
+            txtStatusTitle.text = "Đã ghép: ${prefs.serverName.ifBlank { prefs.serverHost }}"
+            txtStatusDetail.text = "http://${prefs.serverAddressLabel()}"
+            statusDot.setBackgroundResource(R.drawable.bg_status_dot_on)
+        } else {
+            txtStatusTitle.text = "Chưa ghép đôi laptop"
+            txtStatusDetail.text = "Mở SnapLink trên laptop cùng Wi-Fi rồi bấm Tìm laptop."
+            statusDot.setBackgroundResource(R.drawable.bg_status_dot_off)
+        }
+
+        suppressSwitchCallback = true
+        switchAutoSync.isChecked = prefs.autoSyncEnabled
+        suppressSwitchCallback = false
+    }
+
+    private fun wireActions() {
+        findViewById<Button>(R.id.btnDiscover).setOnClickListener { runDiscovery() }
+        findViewById<Button>(R.id.btnPing).setOnClickListener { checkConnectionAndUpdates(silent = false) }
+        findViewById<Button>(R.id.btnPair).setOnClickListener { runPairing() }
+        findViewById<Button>(R.id.btnPickImages).setOnClickListener {
+            pickImagesLauncher.launch("image/*")
+        }
+        findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener { checkUpdates(silent = false) }
+        btnInstallUpdate.setOnClickListener {
+            val file = pendingApkFile ?: UpdateManager.getPendingApkFile(prefs)
+            if (file != null) {
+                val started = UpdateManager.promptInstall(this, file)
+                if (!started) {
+                    Toast.makeText(
+                        this,
+                        "Bật quyền 'Cài đặt ứng dụng không xác định' rồi bấm lại",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+        findViewById<Button>(R.id.btnBattery).setOnClickListener { openBatterySettings() }
+        findViewById<Button>(R.id.btnInstallPerm).setOnClickListener {
+            UpdateManager.openInstallPermissionSettings(this)
+        }
+
+        switchAutoSync.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSwitchCallback) return@setOnCheckedChangeListener
+            if (isChecked) {
+                if (!prefs.isPaired) {
+                    suppressSwitchCallback = true
+                    switchAutoSync.isChecked = false
+                    suppressSwitchCallback = false
+                    Toast.makeText(this, "Hãy ghép đôi với laptop trước", Toast.LENGTH_SHORT).show()
+                    return@setOnCheckedChangeListener
+                }
+                prefs.autoSyncEnabled = true
+                prefs.lastSentTimestampSec = System.currentTimeMillis() / 1000L
+                if (hasMediaPermission() && hasNotificationPermission()) {
+                    ScreenshotSyncService.start(this)
+                    Toast.makeText(this, "Đã bật tự bắn ảnh chụp màn hình", Toast.LENGTH_SHORT).show()
+                } else {
+                    requestRuntimePermissions()
+                }
+            } else {
+                prefs.autoSyncEnabled = false
+                ScreenshotSyncService.stop(this)
+                Toast.makeText(this, "Đã tắt tự động gửi", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun runDiscovery() {
+        txtStatusDetail.text = "Đang tìm laptop cùng mạng Wi-Fi..."
+        executor.execute {
+            val found = DiscoveryClient.discover(applicationContext, timeoutMs = 2500)
+            runOnUiThread {
+                if (found != null) {
+                    edtServerAddress.setText("${found.host}:${found.port}")
+                    txtStatusDetail.text =
+                        "Tìm thấy ${found.name} (${found.host}:${found.port}) — nhập mã 6 số rồi bấm Ghép đôi."
+                    Toast.makeText(this, "Đã tìm thấy ${found.name}!", Toast.LENGTH_SHORT).show()
+                } else {
+                    txtStatusDetail.text =
+                        "Không tự dò thấy laptop. Hãy kiểm tra Wi-Fi/Firewall hoặc nhập IP:Port thủ công."
+                }
+            }
+        }
+    }
+
+    private fun runPairing() {
+        val parsed = LanClient.parseAddress(edtServerAddress.text.toString())
+        if (parsed == null) {
+            Toast.makeText(this, "Nhập đúng IP:Port của laptop", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val code = edtPairCode.text.toString().trim()
+        if (code.length != 6) {
+            Toast.makeText(this, "Nhập đủ mã ghép đôi 6 số trên laptop", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val (host, port) = parsed
+        txtStatusDetail.text = "Đang ghép đôi với $host:$port..."
+        executor.execute {
+            val res = LanClient.pair(host, port, code)
+            runOnUiThread {
+                if (res.ok) {
+                    prefs.serverHost = host
+                    prefs.serverPort = port
+                    prefs.serverName = res.serverName
+                    prefs.token = res.token
+                    edtPairCode.setText("")
+                    statusDot.setBackgroundResource(R.drawable.bg_status_dot_on)
+                    txtStatusTitle.text = "Đã kết nối: ${res.serverName}"
+                    txtStatusDetail.text = "http://$host:$port — sẵn sàng gửi ảnh!"
+                    Toast.makeText(this, "Ghép đôi thành công!", Toast.LENGTH_SHORT).show()
+                    checkUpdates(silent = true)
+                } else {
+                    Toast.makeText(this, res.error, Toast.LENGTH_LONG).show()
+                    txtStatusDetail.text = res.error
+                }
+            }
+        }
+    }
+
+    private fun checkConnectionAndUpdates(silent: Boolean) {
+        executor.execute {
+            val ping = LanClient.ping(prefs)
+            runOnUiThread {
+                if (ping.ok) {
+                    prefs.serverName = ping.serverName
+                    statusDot.setBackgroundResource(R.drawable.bg_status_dot_on)
+                    txtStatusTitle.text = "Đang kết nối: ${ping.serverName}"
+                    txtStatusDetail.text = "http://${prefs.serverAddressLabel()} — sẵn sàng Ctrl+V"
+                    if (!silent) Toast.makeText(this, "Kết nối tốt!", Toast.LENGTH_SHORT).show()
+                } else {
+                    statusDot.setBackgroundResource(R.drawable.bg_status_dot_off)
+                    txtStatusDetail.text = ping.error
+                    if (!silent) Toast.makeText(this, ping.error, Toast.LENGTH_SHORT).show()
+                }
+            }
+            if (ping.ok) {
+                checkUpdatesInternal(silent = true)
+            }
+        }
+    }
+
+    private fun checkUpdates(silent: Boolean) {
+        if (!silent) txtUpdateStatus.text = "Đang kiểm tra bản mới (GitHub / laptop)..."
+        executor.execute { checkUpdatesInternal(silent) }
+    }
+
+    private fun checkUpdatesInternal(silent: Boolean) {
+        val result = UpdateManager.checkAndDownloadIfNeeded(applicationContext, prefs)
+        runOnUiThread {
+            when (result) {
+                is UpdateCheckResult.UpToDate -> {
+                    pendingApkFile = null
+                    btnInstallUpdate.visibility = View.GONE
+                    txtUpdateStatus.text = "Đang dùng bản mới nhất (v${result.currentName})"
+                    if (!silent) Toast.makeText(this, "Đã là bản mới nhất!", Toast.LENGTH_SHORT).show()
+                }
+                is UpdateCheckResult.ReadyToInstall -> {
+                    pendingApkFile = result.apkFile
+                    btnInstallUpdate.visibility = View.VISIBLE
+                    val extra = if (result.changelog.isNotBlank()) "\n• ${result.changelog}" else ""
+                    txtUpdateStatus.text =
+                        "Đã tải xong v${result.versionName} từ ${result.source} (v${BuildConfig.VERSION_NAME} → v${result.versionName})$extra"
+                    if (!silent) Toast.makeText(this, "Đã tải v${result.versionName} — bấm Cài bản mới!", Toast.LENGTH_LONG).show()
+                }
+                is UpdateCheckResult.Error -> {
+                    txtUpdateStatus.text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME} (${result.message})"
+                    if (!silent) Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun sendManualImages(uris: List<Uri>) {
+        Toast.makeText(this, "Đang gửi ${uris.size} ảnh...", Toast.LENGTH_SHORT).show()
+        executor.execute {
+            var ok = 0
+            var err = ""
+            uris.forEachIndexed { idx, uri ->
+                val res = LanClient.uploadImage(
+                    applicationContext,
+                    prefs,
+                    uri,
+                    "manual_${System.currentTimeMillis()}_$idx.png",
+                    "manual-${UUID.randomUUID()}"
+                )
+                if (res.ok) ok++ else err = res.error
+            }
+            val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+            if (ok > 0) {
+                prefs.lastSentSummary = "$timeStr — $ok ảnh gửi tay (Ctrl+V sẵn sàng)"
+            }
+            runOnUiThread {
+                txtLastSent.text = "Lần gửi gần nhất: ${prefs.lastSentSummary}"
+                if (ok == uris.size) {
+                    Toast.makeText(this, "Đã gửi $ok ảnh — Ctrl+V trên laptop luôn!", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, "Gửi $ok/${uris.size}: $err", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun hasMediaPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+
+    private fun requestRuntimePermissions() {
+        val perms = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (!hasMediaPermission()) perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+            if (!hasNotificationPermission()) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            if (!hasMediaPermission()) perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        if (perms.isNotEmpty()) {
+            permissionLauncher.launch(perms.toTypedArray())
+        }
+    }
+
+    private fun openBatterySettings() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        try {
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } else {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+    }
+
+    override fun onDestroy() {
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+}

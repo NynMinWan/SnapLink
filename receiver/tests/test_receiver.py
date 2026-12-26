@@ -1,0 +1,202 @@
+import hashlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from clipboard_win import image_bytes_to_dib_and_png
+from config import ConfigStore
+from server import create_app
+
+
+def make_png_bytes(color=(30, 144, 255), size=(32, 32), mode="RGB") -> bytes:
+    buf = io.BytesIO()
+    Image.new(mode, size, color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class TestReceiverServer(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.config_path = self.root / "config.json"
+        self.save_dir = self.root / "received"
+        self.releases_dir = self.root / "releases"
+        self.releases_dir.mkdir()
+        self.config = ConfigStore(self.config_path, default_save_dir=self.save_dir)
+        self.copied = []
+        self.notifications = []
+        self.app = create_app(
+            config=self.config,
+            releases_dir=self.releases_dir,
+            clipboard_fn=lambda data: (self.copied.append(data), True)[1],
+            notify_fn=lambda title, msg: self.notifications.append((title, msg)),
+        )
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _pair(self, device_name="Samsung S24") -> str:
+        res = self.client.post(
+            "/api/pair",
+            json={"pairCode": self.config.pair_code, "deviceName": device_name},
+        )
+        self.assertEqual(res.status_code, 200)
+        token = res.get_json()["token"]
+        self.assertTrue(len(token) >= 32)
+        return token
+
+    def test_health_is_public_and_hides_secrets(self):
+        res = self.client.get("/api/health")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertEqual(data["service"], "snaplink")
+        self.assertNotIn("pair_code", data)
+        self.assertNotIn("tokens", data)
+
+    def test_protected_endpoints_require_valid_token(self):
+        for method, path in [
+            ("GET", "/api/ping"),
+            ("POST", "/api/upload"),
+            ("GET", "/api/version"),
+            ("GET", "/api/apk/latest"),
+        ]:
+            res = self.client.open(path, method=method)
+            self.assertEqual(res.status_code, 401, f"{method} {path} should be 401")
+
+            res2 = self.client.open(
+                path, method=method, headers={"X-SnapLink-Token": "bad-token"}
+            )
+            self.assertEqual(res2.status_code, 401, f"{method} {path} bad token should be 401")
+
+    def test_pair_rejects_wrong_code(self):
+        res = self.client.post(
+            "/api/pair", json={"pairCode": "000000" if self.config.pair_code != "000000" else "111111"}
+        )
+        self.assertEqual(res.status_code, 403)
+
+    def test_upload_preserves_bytes_copies_and_saves(self):
+        token = self._pair()
+        self.notifications.clear()
+        png = make_png_bytes((255, 80, 120))
+        res = self.client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(png), "../../evil.png")},
+            headers={"X-SnapLink-Token": token, "X-File-Id": "media-101"},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res.status_code, 200)
+        body = res.get_json()
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["copied"])
+        self.assertEqual(len(self.copied), 1)
+        self.assertEqual(self.copied[0], png)
+
+        saved_path = Path(body["savedPath"])
+        self.assertEqual(saved_path.parent.resolve(), self.save_dir.resolve())
+        self.assertEqual(saved_path.read_bytes(), png)
+        self.assertNotIn("..", saved_path.name)
+        self.assertEqual(len(self.notifications), 1)
+
+    def test_upload_deduplicates_same_file_id(self):
+        token = self._pair()
+        png = make_png_bytes()
+        for _ in range(2):
+            res = self.client.post(
+                "/api/upload",
+                data={"file": (io.BytesIO(png), "shot.png")},
+                headers={"X-SnapLink-Token": token, "X-File-Id": "dup-1"},
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(self.copied), 1)
+        self.assertEqual(len(list(self.save_dir.iterdir())), 1)
+
+    def test_upload_rejects_non_image(self):
+        token = self._pair()
+        res = self.client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(b"not an image"), "fake.png")},
+            headers={"X-SnapLink-Token": token},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(len(self.copied), 0)
+
+    def test_upload_respects_auto_copy_and_auto_save_flags(self):
+        token = self._pair()
+        self.config.set_flag("auto_copy", False)
+        self.config.set_flag("auto_save", False)
+        png = make_png_bytes()
+        res = self.client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(png), "shot.png")},
+            headers={"X-SnapLink-Token": token, "X-File-Id": "flags-1"},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res.status_code, 200)
+        body = res.get_json()
+        self.assertFalse(body["copied"])
+        self.assertIsNone(body["savedPath"])
+        self.assertEqual(len(self.copied), 0)
+        self.assertFalse(self.save_dir.exists() and any(self.save_dir.iterdir()))
+
+    def test_version_and_apk_download_missing(self):
+        token = self._pair()
+        res = self.client.get("/api/version", headers={"X-SnapLink-Token": token})
+        self.assertEqual(res.status_code, 404)
+        res_apk = self.client.get("/api/apk/latest", headers={"X-SnapLink-Token": token})
+        self.assertEqual(res_apk.status_code, 404)
+
+    def test_version_and_apk_download_and_traversal_guard(self):
+        token = self._pair()
+        apk_bytes = b"PK\x03\x04fake-apk-payload"
+        apk_file = self.releases_dir / "snaplink-v1.2.0.apk"
+        apk_file.write_bytes(apk_bytes)
+        sha = hashlib.sha256(apk_bytes).hexdigest()
+        (self.releases_dir / "latest.json").write_text(
+            json.dumps(
+                {
+                    "versionCode": 2,
+                    "versionName": "1.2.0",
+                    "fileName": "snaplink-v1.2.0.apk",
+                    "sha256": sha,
+                    "sizeBytes": len(apk_bytes),
+                    "changelog": "Fix bugs",
+                }
+            ),
+            encoding="utf-8",
+        )
+        res = self.client.get("/api/version", headers={"X-SnapLink-Token": token})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()["versionCode"], 2)
+        self.assertEqual(res.get_json()["sha256"], sha)
+
+        res_apk = self.client.get("/api/apk/latest", headers={"X-SnapLink-Token": token})
+        self.assertEqual(res_apk.status_code, 200)
+        self.assertEqual(res_apk.data, apk_bytes)
+
+        # Path traversal attempt in latest.json must be rejected
+        (self.releases_dir / "latest.json").write_text(
+            json.dumps({"versionCode": 3, "versionName": "1.3.0", "fileName": "../secret.txt"}),
+            encoding="utf-8",
+        )
+        res_bad = self.client.get("/api/apk/latest", headers={"X-SnapLink-Token": token})
+        self.assertEqual(res_bad.status_code, 400)
+
+    def test_dib_and_png_conversion_handles_rgba(self):
+        rgba = make_png_bytes((10, 20, 30, 128), size=(16, 16), mode="RGBA")
+        dib, png_out = image_bytes_to_dib_and_png(rgba)
+        self.assertGreater(len(dib), 40)
+        self.assertTrue(png_out.startswith(b"\x89PNG"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SnapLink</string>
+    <string name="notif_channel_sync">Đồng bộ ảnh chụp màn hình</string>
+    <string name="notif_channel_update">Cập nhật ứng dụng</string>
+</resources>

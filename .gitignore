@@ -1,0 +1,21 @@
+# Secrets & signing keys (NEVER commit)
+android/snaplink.keystore
+android/keystore.properties
+android/local.properties
+*.jks
+*.keystore
+
+# Local runtime state & personal screenshots
+receiver/config.json
+receiver/receiver.log
+received/
+releases/
+
+# Build outputs & caches
+android/.gradle/
+android/build/
+android/app/build/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+*.tmp
