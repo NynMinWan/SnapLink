@@ -49,7 +49,13 @@ class ScreenshotSyncService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP || !prefs.autoSyncEnabled) {
+        if (intent?.action == ACTION_STOP) {
+            prefs.autoSyncEnabled = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!prefs.autoSyncEnabled) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -226,6 +232,15 @@ class ScreenshotSyncService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val stopIntent = Intent(this, ScreenshotSyncService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPi = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_snaplink)
             .setContentTitle("SnapLink đang đồng bộ")
@@ -233,6 +248,7 @@ class ScreenshotSyncService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(pi)
+            .addAction(0, "Tắt", stopPi)
             .build()
     }
 

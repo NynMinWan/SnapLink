@@ -32,11 +32,13 @@ class TestReceiverServer(unittest.TestCase):
         self.config = ConfigStore(self.config_path, default_save_dir=self.save_dir)
         self.copied = []
         self.notifications = []
+        self.shutdown_called = False
         self.app = create_app(
             config=self.config,
             releases_dir=self.releases_dir,
             clipboard_fn=lambda data: (self.copied.append(data), True)[1],
             notify_fn=lambda title, msg: self.notifications.append((title, msg)),
+            on_shutdown_fn=lambda: setattr(self, "shutdown_called", True),
         )
         self.client = self.app.test_client()
 
@@ -196,6 +198,20 @@ class TestReceiverServer(unittest.TestCase):
         dib, png_out = image_bytes_to_dib_and_png(rgba)
         self.assertGreater(len(dib), 40)
         self.assertTrue(png_out.startswith(b"\x89PNG"))
+
+    def test_shutdown_requires_auth_and_triggers_callback(self):
+        import time
+
+        unauth = self.client.post("/api/shutdown")
+        self.assertEqual(unauth.status_code, 401)
+        self.assertFalse(self.shutdown_called)
+
+        token = self._pair()
+        res = self.client.post("/api/shutdown", headers={"X-SnapLink-Token": token})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.get_json()["shuttingDown"])
+        time.sleep(0.45)
+        self.assertTrue(self.shutdown_called)
 
 
 if __name__ == "__main__":

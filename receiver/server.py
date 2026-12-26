@@ -18,7 +18,7 @@ from PIL import Image
 from config import ConfigStore
 
 DISCOVERY_REQUEST = b"SNAPLINK_DISCOVER_V1"
-SERVER_VERSION = "1.0.3"
+SERVER_VERSION = "1.0.4"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_FORMAT_EXT = {
     "PNG": ".png",
@@ -95,6 +95,7 @@ def create_app(
     clipboard_fn: Callable[[bytes], bool],
     notify_fn: Callable[[str, str], None] | None = None,
     on_received_fn: Callable[[dict[str, Any]], None] | None = None,
+    on_shutdown_fn: Callable[[], None] | None = None,
 ) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
@@ -260,6 +261,15 @@ def create_app(
             as_attachment=True,
             download_name=apk_path.name,
         )
+
+    @app.post("/api/shutdown")
+    @require_token
+    def shutdown():
+        if notify_fn:
+            notify_fn("SnapLink", "Đã nhận lệnh tắt từ điện thoại")
+        if on_shutdown_fn:
+            threading.Timer(0.3, on_shutdown_fn).start()
+        return jsonify({"ok": True, "shuttingDown": on_shutdown_fn is not None})
 
     return app
 

@@ -79,6 +79,7 @@ class SnapLinkTrayApp:
             clipboard_fn=self._copy_clipboard,
             notify_fn=self.notify,
             on_received_fn=self._on_received,
+            on_shutdown_fn=self.stop,
         )
 
     def _copy_clipboard(self, data: bytes) -> bool:
@@ -552,6 +553,21 @@ class SnapLinkTrayApp:
                 pady=7,
                 font=("Segoe UI", 9),
             ).pack(side="left", padx=8)
+
+            tk.Button(
+                btn_row,
+                text="Thoát hẳn",
+                command=lambda: (root.destroy(), self.stop()),
+                bg="#3f1518",
+                fg="#fca5a5",
+                activebackground="#7f1d1d",
+                activeforeground="#ffffff",
+                relief="flat",
+                cursor="hand2",
+                padx=11,
+                pady=7,
+                font=("Segoe UI", 9, "bold"),
+            ).pack(side="right", padx=(8, 0))
 
             tk.Button(
                 btn_row,

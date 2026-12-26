@@ -127,6 +127,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         txtLastSent.text = "Lần gửi gần nhất: ${prefs.lastSentSummary}"
+        suppressSwitchCallback = true
+        switchAutoSync.isChecked = prefs.autoSyncEnabled
+        suppressSwitchCallback = false
         val pending = UpdateManager.getPendingApkFile(prefs)
         if (pending != null) {
             pendingApkFile = pending
@@ -250,6 +253,38 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnBattery).setOnClickListener { openBatterySettings() }
         findViewById<Button>(R.id.btnInstallPerm).setOnClickListener {
             UpdateManager.openInstallPermissionSettings(this)
+        }
+        findViewById<Button>(R.id.btnExitPhone).setOnClickListener {
+            prefs.autoSyncEnabled = false
+            ScreenshotSyncService.stop(this)
+            Toast.makeText(this, "Đã tắt hẳn SnapLink trên điện thoại", Toast.LENGTH_SHORT).show()
+            finishAndRemoveTask()
+        }
+        findViewById<Button>(R.id.btnShutdownLaptop).setOnClickListener {
+            if (!prefs.isPaired) {
+                Toast.makeText(this, "Chưa ghép đôi với laptop", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Tắt SnapLink trên laptop?")
+                .setMessage("App trên laptop sẽ thoát hẳn khỏi khay hệ thống. Muốn mở lại anh bấm nút SnapLink ngoài Desktop nhé.")
+                .setNegativeButton("Hủy", null)
+                .setPositiveButton("Tắt laptop") { _, _ ->
+                    executor.execute {
+                        val ok = LanClient.shutdownLaptop(prefs)
+                        runOnUiThread {
+                            if (ok) {
+                                setConnectedPill(false)
+                                txtStatusTitle.text = "Đã tắt laptop"
+                                txtStatusDetail.text = "SnapLink trên laptop đã thoát hẳn."
+                                Toast.makeText(this, "Đã gửi lệnh tắt app trên laptop!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(this, "Không gửi được lệnh tắt (kiểm tra kết nối Wi-Fi)", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+                .show()
         }
 
         switchAutoSync.setOnCheckedChangeListener { _, isChecked ->

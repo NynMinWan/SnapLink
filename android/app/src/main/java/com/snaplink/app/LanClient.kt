@@ -174,6 +174,22 @@ object LanClient {
         }
     }
 
+    fun shutdownLaptop(prefs: PrefsStore): Boolean {
+        if (!prefs.isPaired) return false
+        return try {
+            val conn = (URL("${baseUrl(prefs.serverHost, prefs.serverPort)}/api/shutdown")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = 5000
+                setRequestProperty("X-SnapLink-Token", prefs.token)
+            }
+            conn.responseCode in 200..299
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun checkVersion(prefs: PrefsStore): VersionInfo {
         if (!prefs.isPaired) return VersionInfo(false, error = "Chưa ghép đôi")
         return try {
