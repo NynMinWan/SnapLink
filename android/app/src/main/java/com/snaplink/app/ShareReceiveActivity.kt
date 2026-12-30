@@ -69,6 +69,7 @@ class ShareReceiveActivity : AppCompatActivity() {
     }
 
     private fun sendText(prefs: PrefsStore, text: String) {
+        prefs.addTextHistory(text)
         val appCtx = applicationContext
         executor.execute {
             var res = LanClient.uploadText(prefs, text)

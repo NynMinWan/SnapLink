@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var edtPairCode: EditText
     private lateinit var switchAutoSync: SwitchCompat
     private lateinit var btnInstallUpdate: Button
+    private lateinit var btnTextHistory: Button
     private lateinit var cardPairing: View
     private lateinit var btnTogglePair: TextView
     private lateinit var avatarHalo: AvatarHaloView
@@ -133,12 +134,22 @@ class MainActivity : AppCompatActivity() {
         switchAutoSync.isChecked = prefs.autoSyncEnabled
         suppressSwitchCallback = false
         ensureSyncServiceIfEnabled()
+        captureClipboardToHistory()
+        updateTextHistoryButtonLabel()
         val pending = UpdateManager.getPendingApkFile(prefs)
         if (pending != null) {
             pendingApkFile = pending
             txtUpdateStatus.text =
                 "Đã tải xong v${prefs.downloadedUpdateName} — bấm Cài bản mới!"
             btnInstallUpdate.visibility = View.VISIBLE
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            captureClipboardToHistory()
+            updateTextHistoryButtonLabel()
         }
     }
 
@@ -176,6 +187,7 @@ class MainActivity : AppCompatActivity() {
         edtPairCode = findViewById(R.id.edtPairCode)
         switchAutoSync = findViewById(R.id.switchAutoSync)
         btnInstallUpdate = findViewById(R.id.btnInstallUpdate)
+        btnTextHistory = findViewById(R.id.btnTextHistory)
         cardPairing = findViewById(R.id.cardPairing)
         btnTogglePair = findViewById(R.id.btnTogglePair)
         avatarHalo = findViewById(R.id.avatarHalo)
@@ -263,6 +275,9 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnSendClipboardText).setOnClickListener {
             sendClipboardTextToLaptop()
+        }
+        btnTextHistory.setOnClickListener {
+            showTextHistoryPicker()
         }
         findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener { checkUpdates(silent = false) }
         btnInstallUpdate.setOnClickListener {
@@ -480,20 +495,84 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun readCurrentClipboardText(): String? {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        val clip = cm?.primaryClip
+        if (clip == null || clip.itemCount == 0) return null
+        return clip.getItemAt(0).coerceToText(this)?.toString()?.trim()?.ifBlank { null }
+    }
+
+    private fun captureClipboardToHistory() {
+        try {
+            val current = readCurrentClipboardText()
+            if (!current.isNullOrBlank()) {
+                prefs.addTextHistory(current)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateTextHistoryButtonLabel() {
+        val count = prefs.getTextHistory().size
+        btnTextHistory.text = "Chọn từ lịch sử chữ đã copy ($count)"
+    }
+
+    private fun showTextHistoryPicker() {
+        captureClipboardToHistory()
+        val items = prefs.getTextHistory()
+        updateTextHistoryButtonLabel()
+        if (items.isEmpty()) {
+            Toast.makeText(this, "Chưa có tin nhắn / chữ nào trong lịch sử", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val fmt = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault())
+        val labels = items.mapIndexed { idx, entry ->
+            val preview = entry.text.replace("\r", " ").replace("\n", " ").let {
+                if (it.length > 90) it.take(90) + "…" else it
+            }
+            val timeLabel = if (entry.timestampMs > 0L) fmt.format(Date(entry.timestampMs)) else ""
+            val tag = if (idx == 0) "Mới nhất • " else ""
+            "$preview\n$tag$timeLabel"
+        }.toTypedArray()
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Chọn chữ gửi sang laptop (Ctrl+V)")
+            .setItems(labels) { _, which ->
+                val chosen = items[which].text
+                sendTextToLaptop(chosen)
+            }
+            .setNeutralButton("Xóa lịch sử") { _, _ ->
+                prefs.clearTextHistory()
+                updateTextHistoryButtonLabel()
+                Toast.makeText(this, "Đã xóa lịch sử chữ", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
     private fun sendClipboardTextToLaptop() {
         if (!prefs.isPaired) {
             Toast.makeText(this, "Hãy ghép đôi với laptop trước", Toast.LENGTH_SHORT).show()
             return
         }
-        val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-        val clip = cm?.primaryClip
-        val text = if (clip != null && clip.itemCount > 0) {
-            clip.getItemAt(0).coerceToText(this)?.toString()?.trim()
-        } else null
+        val text = readCurrentClipboardText()
         if (text.isNullOrBlank()) {
-            Toast.makeText(this, "Clipboard điện thoại đang trống", Toast.LENGTH_SHORT).show()
+            showTextHistoryPicker()
             return
         }
+        prefs.addTextHistory(text)
+        updateTextHistoryButtonLabel()
+        sendTextToLaptop(text)
+    }
+
+    private fun sendTextToLaptop(text: String) {
+        if (!prefs.isPaired) {
+            Toast.makeText(this, "Hãy ghép đôi với laptop trước", Toast.LENGTH_SHORT).show()
+            return
+        }
+        prefs.addTextHistory(text)
+        updateTextHistoryButtonLabel()
         executor.execute {
             var res = LanClient.uploadText(prefs, text)
             if (!res.ok) {
@@ -509,7 +588,7 @@ class MainActivity : AppCompatActivity() {
                 txtLastSent.text = "Lần gửi gần nhất: ${prefs.lastSentSummary}"
                 if (res.ok) {
                     avatarHalo.pulse()
-                    Toast.makeText(this, "Đã gửi tin nhắn — Ctrl+V trên laptop luôn!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Đã gửi chữ — Ctrl+V trên laptop luôn!", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this, "Gửi lỗi: ${res.error}", Toast.LENGTH_LONG).show()
                 }

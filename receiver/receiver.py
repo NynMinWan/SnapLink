@@ -80,6 +80,7 @@ class SnapLinkTrayApp:
         self.received_count = 0
         self.sent_to_phone_count = 0
         self.last_received: str = "Chưa có ảnh nào"
+        self.text_history: list[dict[str, Any]] = []
         self._state_lock = threading.Lock()
         self._window_open = threading.Event()
         self._stop_event = threading.Event()
@@ -103,12 +104,130 @@ class SnapLinkTrayApp:
         )
 
     def _copy_text_clipboard(self, text: str) -> bool:
+        cleaned = text.strip()
+        if cleaned:
+            with self._state_lock:
+                self.text_history = [x for x in self.text_history if x["text"] != cleaned]
+                self.text_history.insert(
+                    0, {"text": cleaned, "time": datetime.now().strftime("%H:%M:%S")}
+                )
+                self.text_history = self.text_history[:25]
         ok = copy_text_to_clipboard(text)
         if ok:
             self._last_clip_seq = get_clipboard_sequence_number()
         else:
             logging.warning("Failed to copy text to Windows clipboard")
         return ok
+
+    def _open_text_history_window(self, parent: tk.Tk) -> None:
+        win = tk.Toplevel(parent)
+        win.title("Lịch sử chữ đã nhận")
+        win.configure(bg="#0b1220")
+        win.geometry("460x420")
+        win.transient(parent)
+        self._apply_dark_titlebar(win)
+
+        tk.Label(
+            win,
+            text="Chọn chữ để copy lại (Ctrl+V)",
+            font=("Segoe UI", 12, "bold"),
+            bg="#0b1220",
+            fg="#f8fafc",
+        ).pack(anchor="w", padx=16, pady=(14, 8))
+
+        listbox = tk.Listbox(
+            win,
+            bg="#162033",
+            fg="#f8fafc",
+            selectbackground="#0284c7",
+            selectforeground="white",
+            font=("Segoe UI", 9),
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground="#26354d",
+            activestyle="none",
+        )
+        listbox.pack(fill="both", expand=True, padx=16, pady=(0, 10))
+
+        with self._state_lock:
+            snapshot = list(self.text_history)
+
+        if not snapshot:
+            listbox.insert(tk.END, "(Chưa có tin nhắn nào được gửi từ điện thoại)")
+        else:
+            for item in snapshot:
+                preview = item["text"].replace("\r", " ").replace("\n", " ")
+                if len(preview) > 70:
+                    preview = preview[:70] + "…"
+                listbox.insert(tk.END, f"[{item['time']}]  {preview}")
+
+        status_var = tk.StringVar(value="")
+        tk.Label(win, textvariable=status_var, bg="#0b1220", fg="#4ade80", font=("Segoe UI", 9)).pack(
+            anchor="w", padx=16
+        )
+
+        def copy_selected(_evt=None):
+            if not snapshot:
+                return
+            sel = listbox.curselection()
+            if not sel:
+                return
+            chosen = snapshot[sel[0]]["text"]
+            if copy_text_to_clipboard(chosen):
+                self._last_clip_seq = get_clipboard_sequence_number()
+                status_var.set("Đã copy vào Clipboard — bấm Ctrl+V dán luôn!")
+            else:
+                status_var.set("Copy thất bại, thử lại nhé.")
+
+        listbox.bind("<Double-Button-1>", copy_selected)
+
+        row = tk.Frame(win, bg="#0b1220")
+        row.pack(fill="x", padx=16, pady=(6, 14))
+        tk.Button(
+            row,
+            text="Copy dòng đã chọn",
+            command=copy_selected,
+            bg="#0284c7",
+            fg="white",
+            relief="flat",
+            cursor="hand2",
+            padx=12,
+            pady=5,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        def clear_hist():
+            with self._state_lock:
+                self.text_history.clear()
+            snapshot.clear()
+            listbox.delete(0, tk.END)
+            listbox.insert(tk.END, "(Đã xóa lịch sử)")
+            status_var.set("Đã xóa lịch sử chữ")
+
+        tk.Button(
+            row,
+            text="Xóa lịch sử",
+            command=clear_hist,
+            bg="#3f1518",
+            fg="#fca5a5",
+            relief="flat",
+            cursor="hand2",
+            padx=10,
+            pady=5,
+            font=("Segoe UI", 9),
+        ).pack(side="left", padx=8)
+        tk.Button(
+            row,
+            text="Đóng",
+            command=win.destroy,
+            bg="#22314a",
+            fg="#f8fafc",
+            relief="flat",
+            cursor="hand2",
+            padx=12,
+            pady=5,
+            font=("Segoe UI", 9),
+        ).pack(side="right")
 
     def _copy_clipboard(self, data: bytes) -> bool:
         try:
@@ -677,10 +796,28 @@ class SnapLinkTrayApp:
                 anchor="w", pady=(3, 0)
             )
 
+            text_hist_btn = tk.Button(
+                status_card,
+                text="Lịch sử chữ đã nhận (0)",
+                command=lambda: self._open_text_history_window(root),
+                font=("Segoe UI", 8, "bold"),
+                bg="#22314a",
+                fg="#7dd3fc",
+                activebackground="#0284c7",
+                activeforeground="white",
+                relief="flat",
+                cursor="hand2",
+                padx=10,
+                pady=3,
+            )
+            text_hist_btn.pack(anchor="w", pady=(8, 0))
+
             def refresh():
                 with self._state_lock:
                     cnt = self.received_count
                     last = self.last_received
+                    t_cnt = len(self.text_history)
+                text_hist_btn.config(text=f"Lịch sử chữ đã nhận ({t_cnt})")
                 if cnt > refresh._last_cnt:  # type: ignore[attr-defined]
                     refresh._last_cnt = cnt  # type: ignore[attr-defined]
                     anim_state["speed"] = 5.0

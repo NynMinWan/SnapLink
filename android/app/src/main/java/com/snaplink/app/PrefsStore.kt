@@ -2,6 +2,10 @@ package com.snaplink.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class TextHistoryEntry(val text: String, val timestampMs: Long)
 
 class PrefsStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -84,6 +88,52 @@ class PrefsStore(context: Context) {
             .apply()
     }
 
+    fun getTextHistory(): List<TextHistoryEntry> {
+        val raw = prefs.getString(KEY_TEXT_HISTORY, "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val t = obj.optString("text", "")
+                    if (t.isNotBlank()) {
+                        add(TextHistoryEntry(t, obj.optLong("ts", 0L)))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addTextHistory(text: String) {
+        val cleaned = text.trim()
+        if (cleaned.isBlank()) return
+        val capped = if (cleaned.length > 8000) cleaned.substring(0, 8000) else cleaned
+        val list = getTextHistory().toMutableList()
+        list.removeAll { it.text == capped }
+        list.add(0, TextHistoryEntry(capped, System.currentTimeMillis()))
+        while (list.size > 25) list.removeAt(list.lastIndex)
+        val arr = JSONArray()
+        for (item in list) {
+            arr.put(JSONObject().put("text", item.text).put("ts", item.timestampMs))
+        }
+        prefs.edit().putString(KEY_TEXT_HISTORY, arr.toString()).apply()
+    }
+
+    fun removeTextHistory(text: String) {
+        val list = getTextHistory().filterNot { it.text == text }
+        val arr = JSONArray()
+        for (item in list) {
+            arr.put(JSONObject().put("text", item.text).put("ts", item.timestampMs))
+        }
+        prefs.edit().putString(KEY_TEXT_HISTORY, arr.toString()).apply()
+    }
+
+    fun clearTextHistory() {
+        prefs.edit().remove(KEY_TEXT_HISTORY).apply()
+    }
+
     companion object {
         const val DEFAULT_PORT = 48731
         const val DEFAULT_UDP_PORT = 48732
@@ -100,5 +150,6 @@ class PrefsStore(context: Context) {
         private const val KEY_UPDATE_CODE = "update_code"
         private const val KEY_UPDATE_NAME = "update_name"
         private const val KEY_UPDATE_PATH = "update_path"
+        private const val KEY_TEXT_HISTORY = "text_history"
     }
 }
