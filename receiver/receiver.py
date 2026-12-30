@@ -19,6 +19,7 @@ from werkzeug.serving import make_server
 from autostart import is_autostart_enabled, set_autostart
 from clipboard_win import (
     copy_image_to_clipboard,
+    copy_text_to_clipboard,
     get_clipboard_sequence_number,
     image_bytes_to_dib_and_png,
     read_image_from_clipboard,
@@ -98,7 +99,16 @@ class SnapLinkTrayApp:
             on_received_fn=self._on_received,
             on_shutdown_fn=self.stop,
             outbox=self.outbox,
+            clipboard_text_fn=self._copy_text_clipboard,
         )
+
+    def _copy_text_clipboard(self, text: str) -> bool:
+        ok = copy_text_to_clipboard(text)
+        if ok:
+            self._last_clip_seq = get_clipboard_sequence_number()
+        else:
+            logging.warning("Failed to copy text to Windows clipboard")
+        return ok
 
     def _copy_clipboard(self, data: bytes) -> bool:
         try:

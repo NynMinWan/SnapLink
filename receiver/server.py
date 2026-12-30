@@ -19,8 +19,9 @@ from PIL import Image
 from config import ConfigStore
 
 DISCOVERY_REQUEST = b"SNAPLINK_DISCOVER_V1"
-SERVER_VERSION = "1.1.1"
+SERVER_VERSION = "1.2.0"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_TEXT_CHARS = 512 * 1024
 ALLOWED_FORMAT_EXT = {
     "PNG": ".png",
     "JPEG": ".jpg",
@@ -180,6 +181,7 @@ def create_app(
     on_received_fn: Callable[[dict[str, Any]], None] | None = None,
     on_shutdown_fn: Callable[[], None] | None = None,
     outbox: OutboxStore | None = None,
+    clipboard_text_fn: Callable[[str], bool] | None = None,
 ) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
@@ -383,6 +385,29 @@ def create_app(
         token = request.headers.get("X-SnapLink-Token", "").strip()
         ok = outbox_store.ack(item_id, token)
         return jsonify({"ok": ok})
+
+    @app.post("/api/upload-text")
+    @require_token
+    def upload_text():
+        payload = request.get_json(silent=True) or {}
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return jsonify({"ok": False, "error": "empty_text"}), 400
+        if len(text) > MAX_TEXT_CHARS:
+            return jsonify({"ok": False, "error": "text_too_large"}), 400
+
+        copied = False
+        if config.auto_copy and clipboard_text_fn is not None:
+            copied = bool(clipboard_text_fn(text))
+
+        preview = text.strip().replace("\r", " ").replace("\n", " ")
+        if len(preview) > 50:
+            preview = preview[:50] + "…"
+        if notify_fn:
+            label = "Đã copy chữ (Ctrl+V)" if copied else "Đã nhận tin nhắn"
+            notify_fn("SnapLink", f"{label}: {preview}")
+
+        return jsonify({"ok": True, "copied": copied, "length": len(text)})
 
     @app.post("/api/shutdown")
     @require_token

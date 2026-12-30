@@ -31,6 +31,7 @@ class TestReceiverServer(unittest.TestCase):
         self.releases_dir.mkdir()
         self.config = ConfigStore(self.config_path, default_save_dir=self.save_dir)
         self.copied = []
+        self.copied_texts = []
         self.notifications = []
         self.shutdown_called = False
         self.outbox = OutboxStore()
@@ -41,6 +42,7 @@ class TestReceiverServer(unittest.TestCase):
             notify_fn=lambda title, msg: self.notifications.append((title, msg)),
             on_shutdown_fn=lambda: setattr(self, "shutdown_called", True),
             outbox=self.outbox,
+            clipboard_text_fn=lambda txt: (self.copied_texts.append(txt), True)[1],
         )
         self.client = self.app.test_client()
 
@@ -299,6 +301,27 @@ class TestReceiverServer(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         saved_path = Path(res.get_json()["savedPath"])
         self.assertEqual(saved_path.parent.resolve(), custom_dir.resolve())
+
+    def test_upload_text_copies_unicode_and_validates(self):
+        self.assertEqual(
+            self.client.post("/api/upload-text", json={"text": "hi"}).status_code, 401
+        )
+        token = self._pair()
+        self.assertEqual(
+            self.client.post(
+                "/api/upload-text", json={"text": "   "}, headers={"X-SnapLink-Token": token}
+            ).status_code,
+            400,
+        )
+        msg = "Chào anh, đây là tin nhắn thử nghiệm tiếng Việt! 🎉"
+        res = self.client.post(
+            "/api/upload-text",
+            json={"text": msg},
+            headers={"X-SnapLink-Token": token},
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.get_json()["copied"])
+        self.assertEqual(self.copied_texts, [msg])
 
 
 if __name__ == "__main__":

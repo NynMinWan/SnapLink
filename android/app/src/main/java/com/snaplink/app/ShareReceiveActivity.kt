@@ -6,6 +6,9 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -24,9 +27,15 @@ class ShareReceiveActivity : AppCompatActivity() {
             return
         }
 
+        val sharedText = extractSharedText(intent)
+        if (!sharedText.isNullOrBlank()) {
+            sendText(prefs, sharedText)
+            return
+        }
+
         val uris = extractUris(intent)
         if (uris.isEmpty()) {
-            Toast.makeText(this, "SnapLink: Không tìm thấy ảnh để gửi", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "SnapLink: Không tìm thấy ảnh hoặc chữ để gửi", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -56,6 +65,40 @@ class ShareReceiveActivity : AppCompatActivity() {
                 Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
                 finish()
             }
+        }
+    }
+
+    private fun sendText(prefs: PrefsStore, text: String) {
+        val appCtx = applicationContext
+        executor.execute {
+            var res = LanClient.uploadText(prefs, text)
+            if (!res.ok) {
+                val rec = LanClient.tryReconnectSavedLaptop(appCtx, prefs)
+                if (rec.ok) res = LanClient.uploadText(prefs, text)
+            }
+            if (res.ok) {
+                val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                val status = if (res.copied) "Ctrl+V sẵn sàng" else "đã gửi"
+                prefs.lastSentSummary = "$timeStr — tin nhắn (${text.length} ký tự, $status)"
+            }
+            runOnUiThread {
+                val msg = if (res.ok) "Đã gửi tin nhắn — Ctrl+V trên laptop luôn!" else "Gửi lỗi: ${res.error}"
+                Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+                finish()
+            }
+        }
+    }
+
+    private fun extractSharedText(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") == true) {
+                    intent.getStringExtra(Intent.EXTRA_TEXT)
+                } else null
+            }
+            else -> null
         }
     }
 

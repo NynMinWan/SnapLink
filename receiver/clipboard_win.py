@@ -65,6 +65,26 @@ def copy_image_to_clipboard(image_bytes: bytes, retries: int = 5, delay_s: float
     return False
 
 
+def copy_text_to_clipboard(text: str, retries: int = 5, delay_s: float = 0.1) -> bool:
+    """Write Unicode text into Windows clipboard as CF_UNICODETEXT."""
+    if win32clipboard is None:
+        return False
+
+    for attempt in range(retries):
+        try:
+            win32clipboard.OpenClipboard()
+            try:
+                win32clipboard.EmptyClipboard()
+                win32clipboard.SetClipboardData(win32clipboard.CF_UNICODETEXT, text)
+            finally:
+                win32clipboard.CloseClipboard()
+            return True
+        except Exception:
+            if attempt < retries - 1:
+                time.sleep(delay_s)
+    return False
+
+
 def get_clipboard_sequence_number() -> int:
     try:
         return int(ctypes.windll.user32.GetClipboardSequenceNumber())

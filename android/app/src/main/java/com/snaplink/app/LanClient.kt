@@ -158,6 +158,38 @@ object LanClient {
         return PingResult(false, error = "Chưa thấy laptop đã ghép cùng Wi-Fi")
     }
 
+    fun uploadText(prefs: PrefsStore, text: String): UploadResult {
+        if (!prefs.isPaired) return UploadResult(false, error = "Chưa ghép đôi laptop")
+        if (text.isBlank()) return UploadResult(false, error = "Không có chữ để gửi")
+        return try {
+            val conn = (URL("${baseUrl(prefs.serverHost, prefs.serverPort)}/api/upload-text")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("X-SnapLink-Token", prefs.token)
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            val body = JSONObject().put("text", text).toString().toByteArray(Charsets.UTF_8)
+            conn.outputStream.use { it.write(body) }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val respText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
+            if (code in 200..299) {
+                val json = JSONObject(respText)
+                UploadResult(ok = json.optBoolean("ok"), copied = json.optBoolean("copied"))
+            } else if (code == 401) {
+                UploadResult(false, error = "Token hết hạn — hãy ghép đôi lại")
+            } else {
+                UploadResult(false, error = "Gửi lỗi ($code)")
+            }
+        } catch (e: Exception) {
+            UploadResult(false, error = e.message ?: "Lỗi mạng")
+        }
+    }
+
     fun uploadImage(
         context: Context,
         prefs: PrefsStore,

@@ -261,6 +261,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnPickImages).setOnClickListener {
             pickImagesLauncher.launch("image/*")
         }
+        findViewById<Button>(R.id.btnSendClipboardText).setOnClickListener {
+            sendClipboardTextToLaptop()
+        }
         findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener { checkUpdates(silent = false) }
         btnInstallUpdate.setOnClickListener {
             val file = pendingApkFile ?: UpdateManager.getPendingApkFile(prefs)
@@ -472,6 +475,43 @@ class MainActivity : AppCompatActivity() {
                 is UpdateCheckResult.Error -> {
                     txtUpdateStatus.text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME} (${result.message})"
                     if (!silent) Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun sendClipboardTextToLaptop() {
+        if (!prefs.isPaired) {
+            Toast.makeText(this, "Hãy ghép đôi với laptop trước", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        val clip = cm?.primaryClip
+        val text = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0).coerceToText(this)?.toString()?.trim()
+        } else null
+        if (text.isNullOrBlank()) {
+            Toast.makeText(this, "Clipboard điện thoại đang trống", Toast.LENGTH_SHORT).show()
+            return
+        }
+        executor.execute {
+            var res = LanClient.uploadText(prefs, text)
+            if (!res.ok) {
+                val rec = LanClient.tryReconnectSavedLaptop(applicationContext, prefs)
+                if (rec.ok) res = LanClient.uploadText(prefs, text)
+            }
+            val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+            if (res.ok) {
+                val status = if (res.copied) "Ctrl+V sẵn sàng" else "đã gửi"
+                prefs.lastSentSummary = "$timeStr — tin nhắn (${text.length} ký tự, $status)"
+            }
+            runOnUiThread {
+                txtLastSent.text = "Lần gửi gần nhất: ${prefs.lastSentSummary}"
+                if (res.ok) {
+                    avatarHalo.pulse()
+                    Toast.makeText(this, "Đã gửi tin nhắn — Ctrl+V trên laptop luôn!", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, "Gửi lỗi: ${res.error}", Toast.LENGTH_LONG).show()
                 }
             }
         }
